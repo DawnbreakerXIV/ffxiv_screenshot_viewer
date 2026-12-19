@@ -1,0 +1,9 @@
+# Generated viewer pages contain your personal folder paths - never commit them
+ffxiv_screenshots_v*.html
+*_thumbs/
+*_updated.py
+
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
