@@ -71,8 +71,7 @@ Version history   (bump __version__ below and add a line here for every change)
                      expansion. A / D step through the full-size viewer like the arrow keys.
                      The Favourite button no longer changes size, the Dawn tabs are centred,
                      and the Theme and Info buttons swapped places. New settings: SHOW_PATCHES,
-                     SCREENSHOT_TIMEZONE, PATCH_LIVE_TIME_UK. Grid cards slim their footer down as you add
-                     columns, so nothing is cut off.
+                     SCREENSHOT_TIMEZONE, PATCH_LIVE_TIME_UK.
 
 Choosing folders
 ----------------
@@ -704,7 +703,7 @@ class _PatchLocator:
 
 
 def patch_rows_for_js() -> list:
-    return [[p, exp, name] for p, _d, exp, name, _ea in PATCH_TABLE]
+    return [[p, exp, name, d] for p, d, exp, name, _ea in PATCH_TABLE]
 
 
 # ==============================================================================
@@ -2909,6 +2908,37 @@ html:not(.ff) .seg[data-mode='backup']>button.act .src-cnt{background:rgba(var(-
 .mfav-lbl.is-on>.on{visibility:visible}
 html:not(.ff) .seg>button{padding:0 28px}   /* Dawn's tabs are plain rectangles: equal padding keeps the text centred (the slanted game-style tabs need the lopsided padding) */
 .ss-subdate.fd{font-style:italic}
+.qhint{font-size:10.5px;font-weight:400;letter-spacing:0;line-height:1.55;color:var(--mut)}
+.qhint code{font-family:inherit;padding:0 4px;border-radius:3px;background:var(--inset);border:1px solid var(--inset-bdr);color:var(--gold)}
+.qchips{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.qchips:empty{display:none}
+.qstrip{margin:-4px 2px 12px}
+.qlbl{font-size:11.5px;color:var(--page-mut);margin-right:2px}
+.qchip{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:2px 3px 2px 9px;border:1px solid var(--line);border-radius:999px;font-size:11.5px;color:var(--txt);background:var(--inset)}
+.qchip b{font-size:9px;letter-spacing:.09em;text-transform:uppercase;color:var(--gold);font-weight:700;white-space:nowrap}
+.qchip .ql{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:240px}
+.qchip i{font-style:normal;font-size:10.5px;color:var(--mut);font-variant-numeric:tabular-nums}
+.qchip.neg{border-style:dashed;border-color:#c0615f}
+.qchip.neg b{color:#e08a88}
+.qchip{flex-wrap:wrap;row-gap:2px}
+.qseg{white-space:nowrap}
+.qseg em{font-style:normal;font-size:9px;letter-spacing:.08em;text-transform:uppercase;color:var(--mut);margin-right:4px}
+.qor{font-size:10.5px;color:var(--mut)}
+.qwarn{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;width:14px;height:14px;border-radius:50%;background:#c0615f;color:#fff;font:700 10px/1 sans-serif;text-decoration:none}
+.qchip.clash{border-color:#e0a04a;box-shadow:0 0 0 1px rgba(224,160,74,.35)}
+.qchip.clash .qwarn{background:#e0a04a;color:#1a1204}
+.qnote{flex:1 1 100%;display:flex;align-items:flex-start;gap:7px;padding:6px 9px;border:1px solid rgba(224,160,74,.55);border-radius:6px;background:rgba(224,160,74,.1);font-size:11.5px;line-height:1.45;color:var(--txt)}
+.qnote .qwarn{margin-top:1px;background:#e0a04a;color:#1a1204}
+.qfixes{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:5px}
+.qfixes em{font-style:normal;font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:var(--mut)}
+.qfix{padding:2px 9px;border:1px solid rgba(224,160,74,.7);border-radius:999px;background:rgba(224,160,74,.14);color:var(--txt);font-size:11px;cursor:pointer}
+.qfix:hover{background:rgba(224,160,74,.3)}
+.qchip.zero{border-color:#c0615f}
+.qchip.zero i{color:#e08a88;font-weight:700}
+.qchip button{flex:0 0 auto;width:18px;height:18px;padding:0;border:0;border-radius:50%;background:none;color:var(--mut);font-size:14px;line-height:1;cursor:pointer}
+.qchip button:hover{background:rgba(255,255,255,.12);color:var(--txt)}
+.qclear{margin-left:4px;padding:2px 6px;border:0;background:none;color:var(--page-mut);font-size:11.5px;text-decoration:underline;cursor:pointer}
+.qclear:hover{color:var(--page-ac2)}
 /* compact footers: the more columns, the smaller (and less wordy) the bar, so nothing is ever cut off */
 .ss-grid[data-dens='2'] .ss-foot{padding:4px 8px;gap:5px}
 .ss-grid[data-dens='2'] .tt{display:none}
@@ -3901,6 +3931,7 @@ JS = r"""
 const $=id=>document.getElementById(id);
 const SK='ffxiv_ss_favs_v1',PREFS_KEY='ffxiv_ss_prefs_v3';
 const MONTHS=['January','February','March','April','May','June','July','August','September','October','November','December'];
+const WEEKDAYS=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
 const MON3=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 const SRCS=['local','backup'];
 const SRC_LABEL={local:LABELS[0],backup:LABELS[1]};
@@ -4250,8 +4281,252 @@ function reorderGrid(order){
   $('grid').appendChild(frag);
   domIdx=order.slice();
 }
+/* ---------- search ----------
+   Every word is understood by what it looks like, so no special syntax is needed:
+     7.58 / 2.0b -> that patch      6.x -> a whole expansion      7.5x -> every 7.5x patch
+     december, dec, 2024, 20, sunday, 10:30 -> month, year, day of month, weekday, time
+     anything else -> file name, expansion name, patch name
+   ,  separates filters and ALL of them must match       "endwalker, december"
+   or (or |) inside a filter means either                "heavensward or stormblood, 2019"
+   -  (or "not") in front of a filter leaves it out      "-december"                                    */
+const MONTHS_L=MONTHS.map(s=>s.toLowerCase()),WEEKDAYS_L=WEEKDAYS.map(s=>s.toLowerCase());
+/* common abbreviations of the expansion names */
+const EXP_ALIAS=new Map([['arr','A Realm Reborn'],['hw','Heavensward'],['sb','Stormblood'],['stb','Stormblood'],['shb','Shadowbringers'],['ew','Endwalker'],['dt','Dawntrail'],['ec','Evercold']]);
+function wtype(w){
+  if(/^\d+\.x?$/.test(w))return 'exp';                    // 6.x  (or "6.")
+  if(/^\d+\.\d+x$/.test(w))return 'prefix';               // 7.5x
+  if(/^\d+\.\d+[a-z]?$/.test(w))return 'patch';           // 7.58, 2.0b
+  if(EXP_ALIAS.has(w))return 'alias';                     // ARR, HW, StB, ShB, EW, DT, EC
+  if(/^\d{1,2}:\d{2}(:\d{2})?$/.test(w))return 'time';
+  if(/^(19|20)\d\d$/.test(w))return 'year';
+  if(w.length>=3&&MONTHS_L.some(n=>n.indexOf(w)===0))return 'month';
+  if(w.length>=3&&WEEKDAYS_L.some(n=>n.indexOf(w)===0))return 'weekday';
+  if(/^(0?[1-9]|[12]\d|3[01])$/.test(w))return 'day';
+  return 'text';
+}
+function qinfo(m){
+  if(!m.qi){
+    const dt=m.t?new Date(m.t):null;
+    m.qi={mon:dt?dt.getUTCMonth():-1,wd:dt?dt.getUTCDay():-1,dom:dt?dt.getUTCDate():0,yr:m.d?m.d.slice(0,4):'',
+      time:dt?pad2(dt.getUTCHours())+':'+pad2(dt.getUTCMinutes())+':'+pad2(dt.getUTCSeconds()):''};
+  }
+  return m.qi;
+}
+function wordMatch(m,w){
+  const t=wtype(w),q=qinfo(m);
+  switch(t){
+    case 'exp':case 'prefix':case 'patch':{
+      if(!m.pt)return false;
+      const p=String(m.pt[0]).toLowerCase();
+      return t==='exp'?p.split('.')[0]===w.split('.')[0]:t==='prefix'?p.indexOf(w.slice(0,-1))===0:p===w;
+    }
+    case 'alias':return !!m.pt&&fold(m.pt[1])===fold(EXP_ALIAS.get(w));
+    case 'time':return q.time.indexOf(w.length===4||w.length===7?'0'+w:w)===0;   // 10:00 means 10:00, not 22:10
+    case 'year':return q.yr===w;
+    case 'month':return q.mon>=0&&MONTHS_L[q.mon].indexOf(w)===0;
+    case 'weekday':return q.wd>=0&&WEEKDAYS_L[q.wd].indexOf(w)===0;
+    case 'day':return q.dom===+w;
+  }
+  return plain(m).indexOf(w)>=0;
+}
+function parseQuery(raw){
+  const terms=[];
+  raw.split(',').forEach(piece=>{
+    let txt=piece.trim();
+    if(!txt)return;
+    let neg=false,mm=/^(?:-|!|not\s+)\s*(.*)$/i.exec(txt);
+    if(mm){neg=true;txt=mm[1].trim();}
+    const alts=[];
+    fold(txt).split(/\s*\|\s*|\s+or\s+/).forEach(a=>{
+      const words=a.trim().split(/\s+/).filter(Boolean);
+      if(words.length)alts.push(words);
+    });
+    if(alts.length)terms.push({raw:piece.trim(),neg:neg,alts:alts});
+  });
+  return terms;
+}
+const termTest=(t,m)=>t.alts.some(ws=>ws.every(w=>wordMatch(m,w)))!==t.neg;
+function compileQuery(raw){
+  const terms=parseQuery(raw);
+  if(!terms.length)return null;
+  const f=m=>terms.every(t=>termTest(t,m));
+  f.terms=terms;
+  return f;
+}
+/* ---- the "what am I filtering?" chips ---- */
+const ordinal=n=>n+(n%100>=11&&n%100<=13?'th':['th','st','nd','rd'][n%10]||'th');
+function describeWord(w){
+  switch(wtype(w)){
+    case 'exp':{const n=w.split('.')[0],r=PATCHES.find(p=>String(p[0]).split('.')[0]===n);return {t:'Expansion',l:(r?r[1]+' ('+n+'.x)':n+'.x')};}
+    case 'alias':return {t:'Expansion',l:EXP_ALIAS.get(w)};
+    case 'prefix':return {t:'Patch',l:'all '+w.slice(0,-1)+'x patches'};
+    case 'patch':{const r=PATCHES.find(p=>String(p[0]).toLowerCase()===w);return {t:'Patch',l:r?r[0]+' \u00b7 '+r[2]:w};}
+    case 'time':return {t:'Time',l:w};
+    case 'year':return {t:'Year',l:w};
+    case 'month':return {t:'Month',l:MONTHS[MONTHS_L.findIndex(n=>n.indexOf(w)===0)]};
+    case 'weekday':return {t:'Weekday',l:WEEKDAYS[WEEKDAYS_L.findIndex(n=>n.indexOf(w)===0)]+'s'};
+    case 'day':return {t:'Day',l:'the '+ordinal(+w)};
+  }
+  if(w.length>=3){
+    const ex=[...new Set(PATCHES.filter(p=>fold(p[1]).indexOf(w)>=0).map(p=>p[1]))];
+    if(ex.length===1)return {t:'Expansion',l:ex[0]};
+    if(PATCHES.some(p=>fold(p[2]).indexOf(w)>=0))return {t:'Patch name',l:w};
+  }
+  return {t:'Text',l:w};
+}
+const joinDescs=ds=>ds.map((d,i)=>(i?(d.t===ds[i-1].t?' and ':' '):'')+d.l).join('');
+/* one alternative = one or more words: "december", "dec 20", "7.58" ... */
+function describeAlt(ws){
+  const ds=ws.map(describeWord),tags=[...new Set(ds.map(d=>d.t))];
+  return {t:tags.length===1?tags[0]:tags.every(x=>/^(Month|Day|Year|Weekday|Time)$/.test(x))?'Date':'Text',l:joinDescs(ds)};
+}
+
+/* ---- conflicts: filters that can never be true together (e.g. patch 7.58 + March) ----
+   Walks every day since 2009 with the patch(es) live on it, and asks whether ANY day satisfies the filters.
+   Words that can't be reasoned about (file-name text, clock times) are ignored, so a warning is only shown when it is certain. */
+let _days=null;
+function dayTable(){
+  if(_days)return _days;
+  const rows=PATCHES.map(p=>({p:p,s:Date.parse(p[3]+'T00:00:00Z')}));
+  const first=Date.UTC(2000,0,1),last=Math.floor(Date.now()/864e5)*864e5,days=[];
+  let ri=-1;
+  for(let t=first;t<=last;t+=864e5){
+    while(ri+1<rows.length&&rows[ri+1].s<=t)ri++;
+    const dt=new Date(t),cand=ri<0?[null]:(rows[ri].s===t&&ri>0?[rows[ri-1],rows[ri]]:[rows[ri]]);   // on a release day both patches have screenshots
+    days.push({t:t,mon:dt.getUTCMonth(),wd:dt.getUTCDay(),dom:dt.getUTCDate(),yr:String(dt.getUTCFullYear()),cand:cand});
+  }
+  _days=days;return days;
+}
+const isRowWord=w=>{const t=wtype(w);return t==='exp'||t==='alias'||t==='prefix'||t==='patch'||(t==='text'&&w.length>=3&&PATCHES.some(p=>fold(p[1]).indexOf(w)>=0||fold(p[2]).indexOf(w)>=0));};
+const isDateWord=w=>/^(year|month|weekday|day)$/.test(wtype(w));
+function slotWord(w,day,row,only){      // true / false for what we can judge, true for what we can't
+  const t=wtype(w);
+  if(isRowWord(w)&&only!=='date'){
+    if(!row)return false;
+    const p=String(row.p[0]).toLowerCase();
+    if(t==='exp')return p.split('.')[0]===w.split('.')[0];
+    if(t==='prefix')return p.indexOf(w.slice(0,-1))===0;
+    if(t==='patch')return p===w;
+    if(t==='alias')return fold(row.p[1])===fold(EXP_ALIAS.get(w));
+    return fold(row.p[1]).indexOf(w)>=0||fold(row.p[2]).indexOf(w)>=0;
+  }
+  if(isDateWord(w)&&only!=='row'){
+    return t==='year'?day.yr===w:t==='month'?MONTHS_L[day.mon].indexOf(w)===0:t==='weekday'?WEEKDAYS_L[day.wd].indexOf(w)===0:day.dom===+w;
+  }
+  return true;
+}
+const termJudgeable=t=>!t.neg||t.alts.every(ws=>ws.every(w=>isRowWord(w)||isDateWord(w)));
+function slotTerm(t,day,row,only){
+  if(!termJudgeable(t))return true;
+  return t.alts.some(ws=>ws.every(w=>slotWord(w,day,row,only)))!==t.neg;
+}
+function possible(terms,only){
+  const days=dayTable();
+  for(let i=0;i<days.length;i++){
+    const d=days[i];
+    for(let c=0;c<d.cand.length;c++){const r=d.cand[c];if(terms.every(t=>slotTerm(t,d,r,only)))return true;}
+  }
+  return false;
+}
+function liveSpan(terms){        // first and last day on which the patch/expansion part of these filters holds
+  let a=null,b=null;const days=dayTable();
+  days.forEach(d=>{if(d.cand.some(r=>r&&terms.every(t=>slotTerm(t,d,r,'row')))){if(a===null)a=d.t;b=d.t;}});
+  return a===null?null:[a,b];
+}
+function spanDay(t){const d=new Date(t);return d.getUTCDate()+' '+MON3[d.getUTCMonth()]+' '+d.getUTCFullYear();}
+function fmtSpan(s){const days=dayTable();return spanDay(s[0])+' \u2013 '+(s[1]===days[days.length-1].t?'now':spanDay(s[1]));}
+function conflictMessage(ts){
+  const words=ts.flatMap(t=>t.alts.flat()),rowW=words.filter(isRowWord),dateW=words.filter(isDateWord);
+  const plainTerms=ts.every(t=>!t.neg),q=s=>'\u201c'+s+'\u201d';
+  const lab=t=>q(t.alts.map(ws=>describeAlt(ws).l).join(' or '));
+  const uniq=a=>[...new Set(a)];
+  if(plainTerms&&rowW.length&&dateW.length){
+    const sp=liveSpan(ts.map(t=>({neg:false,alts:t.alts.map(ws=>ws.filter(isRowWord)).filter(ws=>ws.length)})).filter(t=>t.alts.length));
+    const rl=q(joinDescs(uniq(rowW).map(describeWord))),dl=q(joinDescs(uniq(dateW).map(describeWord)));
+    return sp?rl+' was live '+fmtSpan(sp)+', so it can\u2019t be combined with '+dl+'.':rl+' and '+dl+' can\u2019t be combined.';
+  }
+  if(plainTerms&&rowW.length&&!dateW.length&&ts.length>1){
+    return ts.map(t=>{const s=liveSpan([t]);return lab(t)+' was live '+(s?fmtSpan(s):'never');}).join(' and ')+', so they can\u2019t be combined.';
+  }
+  if(ts.length===2&&ts.some(t=>t.neg&&t.alts.every(ws=>ws.every(isDateWord)))&&ts.some(t=>!t.neg&&t.alts.every(ws=>ws.every(isRowWord)))){
+    const pos=ts.find(t=>!t.neg),ng=ts.find(t=>t.neg),s=liveSpan([pos]);
+    return lab(pos)+' was live '+(s?fmtSpan(s):'never')+', which is entirely inside '+lab(ng)+', so leaving that out removes everything.';
+  }
+  if(ts.length===1&&plainTerms&&rowW.length&&!dateW.length){
+    const rs=PATCHES.filter(p=>ts[0].alts.some(ws=>ws.every(w=>slotWord(w,{},{p:p},'row')))).map(p=>Date.parse(p[3]+'T00:00:00Z'));
+    if(rs.length&&Math.min(...rs)>Date.now())return lab(ts[0])+' isn\u2019t out yet: it goes live on '+spanDay(Math.min(...rs))+'.';
+  }
+  if(ts.length===1)return lab(ts[0])+' can\u2019t match any date.';
+  return ts.map(t=>(t.neg?'not ':'')+lab(t)).join(' and ')+' can\u2019t be combined.';
+}
+const qq=s=>'\u201c'+s+'\u201d',qlab=t=>qq(t.alts.map(ws=>describeAlt(ws).l).join(' or '));
+const rawOf=(neg,alts)=>(neg?'-':'')+alts.map(ws=>ws.join(' ')).join(' or ');
+function findConflicts(terms){
+  const out=[],bad=new Set();
+  const rm=i=>({label:'Remove '+(terms[i].neg?'the leave-out ':'')+qlab(terms[i]),kind:'term',i:i});
+  terms.forEach((t,i)=>{if(!possible([t])){out.push({idx:[i],msg:conflictMessage([t]),fixes:[rm(i)]});bad.add(i);}});
+  for(let i=0;i<terms.length;i++){
+    if(bad.has(i))continue;
+    for(let j=i+1;j<terms.length;j++){
+      if(bad.has(j))continue;
+      if(!possible([terms[i],terms[j]]))out.push({idx:[i,j],msg:conflictMessage([terms[i],terms[j]]),fixes:[rm(i),rm(j)]});
+    }
+  }
+  /* an option inside an "either" that the other filters rule out, e.g. "dawntrail or endwalker, -ew" */
+  terms.forEach((t,i)=>{
+    if(bad.has(i)||t.neg||t.alts.length<2)return;
+    const others=terms.filter((x,k)=>k!==i),alive=ws=>possible([{neg:false,alts:[ws]}].concat(others));
+    if(!t.alts.some(alive))return;
+    t.alts.forEach((ws,a)=>{
+      if(alive(ws))return;
+      const k=terms.findIndex((x,k)=>k!==i&&!possible([{neg:false,alts:[ws]},x])),opt=qq(describeAlt(ws).l);
+      const why=k<0?'your other filters rule it out':terms[k].neg?qlab(terms[k])+' is left out':'it can\u2019t be combined with '+qlab(terms[k]);
+      const rest=t.alts.filter((x,b)=>b!==a);
+      out.push({idx:k<0?[i]:[i,k],msg:opt+' is one of the options in '+qlab(t)+', but '+why+', so it can never match.',
+        fixes:[{label:'Remove '+opt+' from the either',kind:'alt',i:i,raw:rawOf(false,rest)}]});
+    });
+  });
+  if(!out.length&&terms.length>2&&!possible(terms))out.push({idx:terms.map((t,i)=>i),msg:'These filters can\u2019t all be combined.',fixes:[]});
+  return out;
+}
+function qchipsHtml(f,conf){
+  const si=SRCS.indexOf(curSource),inC=new Set(conf.flatMap(c=>c.idx));
+  const seg=a=>'<span class="qseg"><em>'+esc(a.t)+'</em>'+esc(a.l)+'</span>';
+  return f.terms.map((t,i)=>{
+    let n=0;
+    for(let k=0;k<D.length;k++){const m=D[k];if(m.s===si&&termTest(t,m))n++;}
+    const alts=t.alts.map(describeAlt),clash=inC.has(i);
+    const inner=(t.neg||alts.length>1)
+      ?'<b>'+(t.neg?'Leave out':'Either')+'</b>'+alts.map(seg).join('<span class="qor">or</span>')
+      :'<b>'+esc(alts[0].t)+'</b><span class="ql">'+esc(alts[0].l)+'</span>';
+    const tip=clash?'This filter can never match together with another one \u2013 see the warning below':n?n.toLocaleString()+' screenshot'+(n===1?'':'s')+' match this filter on its own':'Nothing matches this filter on its own';
+    return '<span class="qchip'+(t.neg?' neg':'')+(n?'':' zero')+(clash?' clash':'')+'" title="'+esc(tip)+'">'+(clash?'<u class="qwarn">!</u>':'')+inner+'<i>'+n.toLocaleString()+'</i><button type="button" class="qx" data-i="'+i+'" aria-label="Remove this filter">&times;</button></span>';
+  }).join('');
+}
+function renderQChips(){
+  const f=compileQuery($('fq').value),strip=$('qstrip');
+  let h='',notes='';
+  if(f){
+    const conf=findConflicts(f.terms);
+    h=qchipsHtml(f,conf);
+    notes=conf.map(c=>'<div class="qnote"><u class="qwarn">!</u><span>'+esc(c.msg)+(c.fixes.length?'<span class="qfixes"><em>Fix:</em>'+c.fixes.map(x=>'<button type="button" class="qfix" data-kind="'+x.kind+'" data-i="'+x.i+'"'+(x.raw!==undefined?' data-raw="'+esc(x.raw)+'"':'')+'>'+esc(x.label)+'</button>').join('')+'</span>':'')+'</span></div>').join('');
+  }
+  $('qchips').innerHTML=h+notes;
+  strip.innerHTML=h?'<span class="qlbl">Filtering by</span>'+h+'<button type="button" class="qclear" id="qclear">Clear all</button>'+notes:'';
+  strip.classList.toggle('hid',!h);
+}
+['qchips','qstrip'].forEach(id=>$(id).addEventListener('click',e=>{
+  const x=e.target.closest('.qx'),c=e.target.closest('#qclear'),fx=e.target.closest('.qfix');
+  if(!x&&!c&&!fx)return;
+  const f=compileQuery($('fq').value);
+  if(!f)return;
+  let keep=[];
+  if(x)keep=f.terms.filter((t,i)=>i!==+x.dataset.i).map(t=>t.raw);
+  else if(fx)keep=f.terms.map((t,i)=>i!==+fx.dataset.i?t.raw:fx.dataset.kind==='alt'?fx.dataset.raw:null).filter(r=>r!==null);
+  setTimeout(()=>{$('fq').value=keep.join(', ');applyFilters();},0);   // after the click has finished, so the filter pop-up stays open
+}));
 function computeVisible(order){
-  const q=fold($('fq').value.trim());
+  const q=compileQuery($('fq').value);
   let from=$('ffrom').value,to=$('fto').value;
   if(from&&to&&from>to){const x=from;from=to;to=x;}
   const si=SRCS.indexOf(curSource),favOnly=curTab==='fav',out=[];
@@ -4261,7 +4536,7 @@ function computeVisible(order){
     if(favOnly&&!FAV.has(m.k))continue;
     if(from&&(!m.d||m.d<from))continue;
     if(to&&(!m.d||m.d>to))continue;
-    if(q&&plain(m).indexOf(q)<0)continue;
+    if(q&&!q(m))continue;
     out.push(i);
   }
   return out;
@@ -4405,6 +4680,7 @@ function applyFilters(){
   const sv=$('fsort').value;
   $('status-sort').textContent=(sv==='old'?'Oldest first':sv==='rnd'?'Random':'Newest first')+(curTab==='fav'?' \u00b7 Favourites only':'');
   updBadge();
+  renderQChips();
   if(animate)flipPlay(before,visible,newSet);else if(firstApply)introAnim();
   firstApply=false;
   setTimeout(updScroll,40);
@@ -5583,7 +5859,9 @@ __CSS__</style></head>
     </div>
     <div id='fpop' class='fpop hid' onclick='fpopClick(event)'>
       <div class='fgrid'>
-        <label class='full'>Search filename or date <input id='fq' type='search' placeholder='e.g. 02122026, Dec 02, 12:40...' autocomplete='off'></label>
+        <label class='full'>Search <input id='fq' type='search' placeholder='Patch, expansion, month, year or file name' autocomplete='off' spellcheck='false'>
+          <span class='qhint'>Separate filters with commas &ndash; all of them must match. Use <code>or</code> for either, and <code>-</code> to leave something out.</span></label>
+        <div id='qchips' class='qchips full'></div>
         __DP_FROM__ __DP_TO__
         <label>Sort by timestamp <select id='fsort'><option value='new' selected>Newest first</option><option value='old'>Oldest first</option><option value='rnd'>Random</option></select></label>
         <label>Grid columns (1&ndash;10)<div class='slider-row'><input id='fsize' type='range' min='1' max='10' step='1' value='3'><span id='fsize-val' class='slider-val'>3 cols</span></div></label>
@@ -5602,6 +5880,7 @@ __CSS__</style></head>
 </nav>
 
 <div class='status-strip'><span id='status-count'></span><span id='status-sort'></span></div>
+<div id='qstrip' class='qchips qstrip hid'></div>
 <main id='grid' class='ss-grid'></main>
 <div id='empty' class='empty-box hid'></div>
 <footer class='lode-foot'>
