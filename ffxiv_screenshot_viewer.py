@@ -72,6 +72,13 @@ Version history   (bump __version__ below and add a line here for every change)
                      The Favourite button no longer changes size, the Dawn tabs are centred,
                      and the Theme and Info buttons swapped places. New settings: SHOW_PATCHES,
                      SCREENSHOT_TIMEZONE, PATCH_LIVE_TIME_UK.
+                     Smarter search: filters separated by commas must all match ("endwalker,
+                     december"); "or" for either, "-" to leave something out; patches (7.58,
+                     6.x, 7.5x), expansion names and abbreviations (ARR, HW, StB, ShB, EW, DT,
+                     EC), months, years, weekdays, days and times are all understood. Your
+                     filters show as chips with match counts, filters that can never be true
+                     together are flagged with a one-click fix. Grid cards slim their footer
+                     down as you add columns, so nothing is cut off.
 
 Choosing folders
 ----------------
@@ -4212,13 +4219,25 @@ function updModalFavBtn(){
 let domIdx=[],visIdx=[],visSet=new Set(),seps=[],lastSepSig='',flipAnims=[],rndOrder=null;
 const sortCache={};
 
+/* the date shown in a card footer: "Dec 20, 2026" + " · 12:00" (the time is hidden first when cards get narrow) */
+function cardDateHtml(m){
+  const cut=m.h.indexOf(' \u00b7 '),note=m.fd?' fd" title="Date taken from the file\'s modified date':'';
+  const text=cut<0?esc(m.h):'<span class="dd">'+esc(m.h.slice(0,cut))+'</span><span class="tt">'+esc(m.h.slice(cut))+'</span>';
+  return '<span class="ss-subdate'+note+'">'+text+'</span>';
+}
+function cardFootHtml(m){
+  const patch=m.pt?'<span class="ss-patch" title="'+esc(patchLine(m))+'">'+esc(m.pt[0])+'</span>':'';
+  const fav='<button type="button" class="fav-btn" aria-pressed="false" aria-label="Toggle favourite" title="Favourite"></button>';
+  return '<div class="ss-foot" title="'+esc(m.h)+'">'+cardDateHtml(m)+patch+fav+'</div>';
+}
+function cardHtml(m,i){
+  return '<article class="ss-card" data-i="'+i+'" data-k="'+m.k+'">'
+    +'<div class="ss-med" role="button" tabindex="0" aria-label="Open '+esc(maskName(m.n))+'"><img loading="lazy" decoding="async" alt="" src="'+cardSrc(m)+'"></div>'
+    +cardFootHtml(m)+'</article>';
+}
 function buildGrid(){
   const out=new Array(D.length);
-  for(let i=0;i<D.length;i++){
-    const m=D[i];
-    out[i]='<article class="ss-card" data-i="'+i+'" data-k="'+m.k+'"><div class="ss-med" role="button" tabindex="0" aria-label="Open '+esc(maskName(m.n))+'"><img loading="lazy" decoding="async" alt="" src="'+cardSrc(m)+'"></div>'
-      +'<div class="ss-foot" title="'+esc(m.h)+'"><span class="ss-subdate'+(m.fd?' fd" title="Date taken from the file\'s modified date':'')+'">'+(i=>i<0?esc(m.h):'<span class="dd">'+esc(m.h.slice(0,i))+'</span><span class="tt">'+esc(m.h.slice(i))+'</span>')(m.h.indexOf(' \u00b7 '))+'</span>'+(m.pt?'<span class="ss-patch" title="'+esc(patchLine(m))+'">'+esc(m.pt[0])+'</span>':'')+'<button type="button" class="fav-btn" aria-pressed="false" aria-label="Toggle favourite" title="Favourite"></button></div></article>';
-  }
+  for(let i=0;i<D.length;i++)out[i]=cardHtml(D[i],i);
   const g=$('grid');
   g.innerHTML=out.join('');
   CARDS=Array.from(g.children);
@@ -4664,6 +4683,14 @@ function updEmpty(n){
   el.classList.remove('hid');
 }
 
+/* "12 screenshots" + "Newest first" line above the grid */
+function updStatus(count){
+  $('status-count').innerHTML='<strong>'+count.toLocaleString()+'</strong> screenshot'+(count===1?'':'s');
+  const sv=$('fsort').value;
+  $('status-sort').textContent=(sv==='old'?'Oldest first':sv==='rnd'?'Random':'Newest first')+(curTab==='fav'?' \u00b7 Favourites only':'');
+}
+
+/* the one place that re-runs everything after a search, sort, tab, date or favourite change */
 function applyFilters(){
   const animate=!firstApply&&!REDUCE;
   const before=animate?flipSnapshot():null;
@@ -4676,9 +4703,7 @@ function applyFilters(){
   visIdx=visible;visSet=newSet;
   buildSeps(visible);
   updEmpty(visible.length);
-  $('status-count').innerHTML='<strong>'+visible.length.toLocaleString()+'</strong> screenshot'+(visible.length===1?'':'s');
-  const sv=$('fsort').value;
-  $('status-sort').textContent=(sv==='old'?'Oldest first':sv==='rnd'?'Random':'Newest first')+(curTab==='fav'?' \u00b7 Favourites only':'');
+  updStatus(visible.length);
   updBadge();
   renderQChips();
   if(animate)flipPlay(before,visible,newSet);else if(firstApply)introAnim();
@@ -4686,14 +4711,21 @@ function applyFilters(){
   setTimeout(updScroll,40);
 }
 
+/* picks how much the card footer shows from the card width: 1 = date + time, 2 = date only, 3 = patch + heart only.
+   returns true when the layout changed */
+function setFootDensity(g){
+  const n=clampCols($('fsize').value),gap=parseFloat(getComputedStyle(g).columnGap)||14,w=(g.clientWidth-(n-1)*gap)/n;
+  const d=w>=215?'1':w>=150?'2':'3';
+  if(w<=0||g.dataset.dens===d)return false;
+  g.dataset.dens=d;
+  return true;
+}
 /* tells content-visibility the true card height so scroll length + scrollbar stay exact */
 let cardFoot=null;
 function syncCardSize(){
   if(!visIdx.length)return;
   const g=$('grid'),el=CARDS[visIdx[0]];
-  {const n0=clampCols($('fsize').value),gp=parseFloat(getComputedStyle(g).columnGap)||14,w0=(g.clientWidth-(n0-1)*gp)/n0;
-   const dn=w0>=215?'1':w0>=150?'2':'3';            /* 1 full, 2 date only, 3 patch + heart only */
-   if(w0>0&&g.dataset.dens!==dn){g.dataset.dens=dn;cardFoot=null;}}
+  if(setFootDensity(g))cardFoot=null;     // a different footer layout has a different height: measure again
   if(cardFoot===null){
     el.style.contentVisibility='visible';           // measure the REAL card, not its skipped placeholder
     const w=el.offsetWidth,h=el.offsetHeight;
