@@ -6,7 +6,7 @@ Turn your FINAL FANTASY XIV screenshot folder into a searchable gallery that ope
 
 **[Download the viewer (ZIP)](https://github.com/DawnbreakerXIV/ffxiv_screenshot_viewer/archive/refs/heads/main.zip)**
 
-Unzip it anywhere and you will find `ffxiv_screenshot_viewer_v1.0.py`. That one file is the whole program.
+Unzip it anywhere and you will find `ffxiv_screenshot_viewer.py`. That one file is the whole program.
 
 ## What it does
 
@@ -33,7 +33,7 @@ Use the download link above, then unzip the file (right-click, *Extract All* on 
 
 ### 3. Run it
 
-- **Windows:** double-click `ffxiv_screenshot_viewer_v1.0.py`. A black window appears for a moment, then your gallery opens in your browser.
+- **Windows:** double-click `ffxiv_screenshot_viewer.py`. A black window appears for a moment, then your gallery opens in your browser.
 - **macOS / Linux:** open *Terminal*, type `python3 ` (with a space after it), drag the file into the window, press Enter.
 
 The viewer also saves a page called `ffxiv_screenshots_v1.0.html` next to the script. Next time you can simply open that page. To pick up new screenshots, run the script again.
@@ -66,10 +66,10 @@ Tip: in File Explorer, click the folder's address bar and copy what is shown.
 ## For advanced users
 
 ```bash
-python ffxiv_screenshot_viewer_v1.0.py                          # auto-detect everything
-python ffxiv_screenshot_viewer_v1.0.py "<folder>" "<backup>"    # choose folders
-python ffxiv_screenshot_viewer_v1.0.py --serve                  # live mode: folder picker, Apply Now, Rescan, copy image
-python ffxiv_screenshot_viewer_v1.0.py --thumbs                 # small previews (needs: pip install pillow)
+python ffxiv_screenshot_viewer.py                          # auto-detect everything
+python ffxiv_screenshot_viewer.py "<folder>" "<backup>"    # choose folders
+python ffxiv_screenshot_viewer.py --serve                  # live mode: folder picker, Apply Now, Rescan, copy image
+python ffxiv_screenshot_viewer.py --thumbs                 # small previews (needs: pip install pillow)
 ```
 
 Other options: `--port N`, `--no-open`, `--open`, `--no-subfolders`, `--version`. Requires Python 3.7+ and any modern browser. No packages needed.
