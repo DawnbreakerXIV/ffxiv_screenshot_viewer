@@ -3980,7 +3980,7 @@ const D=RAW.map((r,i)=>{
   if(t){
     const dt=new Date(t);
     d=dt.getUTCFullYear()+'-'+pad2(dt.getUTCMonth()+1)+'-'+pad2(dt.getUTCDate());
-    h=MON3[dt.getUTCMonth()]+' '+pad2(dt.getUTCDate())+', '+dt.getUTCFullYear()+' \u00b7 '+pad2(dt.getUTCHours())+':'+pad2(dt.getUTCMinutes());
+    h=pad2(dt.getUTCDate())+' '+MON3[dt.getUTCMonth()]+' '+dt.getUTCFullYear()+' \u00b7 '+pad2(dt.getUTCHours())+':'+pad2(dt.getUTCMinutes());
   }
   return {k:r[0],rel:rel,n:n,sub:sl>=0?rel.slice(0,sl):'',t:t,s:r[3],d:d,h:h,p:null,th:fl&1,fd:(fl&2)?1:0,pt:(r[5]!==undefined&&PATCHES[r[5]])||null};
 });
