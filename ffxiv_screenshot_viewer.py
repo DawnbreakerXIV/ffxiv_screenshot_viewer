@@ -4700,7 +4700,7 @@ FONT_FACE_CSS = (
 
 JS = r"""
 const $=id=>document.getElementById(id);
-const SK='ffxiv_ss_favs_v1',PREFS_KEY='ffxiv_ss_prefs_v3';
+const FAV_KEY='ffxiv_ss_favs_v1',PREFS_KEY='ffxiv_ss_prefs_v3';
 const MONTHS=['January','February','March','April','May','June','July','August','September','October','November','December'];
 const WEEKDAYS=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
 const MON3=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
@@ -4738,38 +4738,43 @@ function lsGet(k){try{return localStorage.getItem(k);}catch(e){return null;}}
 function lsSet(k,v){try{localStorage.setItem(k,v);}catch(e){}}
 
 /* ---------- data ---------- */
-const D=RAW.map((r,i)=>{
-  const t=r[2],rel=r[1],sl=rel.lastIndexOf('/'),n=rel.slice(sl+1),fl=r[4]|0;
-  let d='',h=maskName(n);
-  if(t){
-    const dt=new Date(t);
-    d=dt.getUTCFullYear()+'-'+pad2(dt.getUTCMonth()+1)+'-'+pad2(dt.getUTCDate());
-    h=pad2(dt.getUTCDate())+' '+MON3[dt.getUTCMonth()]+' '+dt.getUTCFullYear()+' \u00b7 '+pad2(dt.getUTCHours())+':'+pad2(dt.getUTCMinutes());
+/* One entry per screenshot. Fields:
+   k  key used for favourites      rel  path inside its folder      n  file name      sub  sub-folder
+   t  time taken (ms, or null)     d  date as YYYY-MM-DD           h  label shown on the card, e.g. "03 May 2022 \u00b7 16:04"
+   s  0 = main folder, 1 = backup  fd 1 if the date came from the file's modified date     th  1 if a small preview exists
+   pt [patch, expansion, patch name] it was taken in, or null       p  lower-case text the search looks in */
+const SHOTS=RAW.map((row,i)=>{
+  const time=row[2],rel=row[1],slash=rel.lastIndexOf('/'),name=rel.slice(slash+1),flags=row[4]|0;
+  let isoDate='',label=maskName(name);
+  if(time){
+    const date=new Date(time);
+    isoDate=date.getUTCFullYear()+'-'+pad2(date.getUTCMonth()+1)+'-'+pad2(date.getUTCDate());
+    label=pad2(date.getUTCDate())+' '+MON3[date.getUTCMonth()]+' '+date.getUTCFullYear()+' \u00b7 '+pad2(date.getUTCHours())+':'+pad2(date.getUTCMinutes());
   }
-  return {k:r[0],rel:rel,n:n,sub:sl>=0?rel.slice(0,sl):'',t:t,s:r[3],d:d,h:h,p:null,th:fl&1,fd:(fl&2)?1:0,pt:(r[5]!==undefined&&PATCHES[r[5]])||null};
+  return {k:row[0],rel:rel,n:name,sub:slash>=0?rel.slice(0,slash):'',t:time,s:row[3],d:isoDate,h:label,p:null,th:flags&1,fd:(flags&2)?1:0,pt:(row[5]!==undefined&&PATCHES[row[5]])||null};
 });
 /* patch the screenshot was taken in: pt = [patch number, expansion, patch name] */
-function patchLine(m){const q=m.pt;return q?'Patch '+q[0]+' \u00b7 '+q[2]+(q[1]!==q[2]?' \u00b7 '+q[1]:''):'';}
+function patchLine(shot){const patch=shot.pt;return patch?'Patch '+patch[0]+' \u00b7 '+patch[2]+(patch[1]!==patch[2]?' \u00b7 '+patch[1]:''):'';}
 const HAS_XLOGOS=Object.keys(XLOGOS).length>0,HAS_PATCHES=PATCHES.length>0;
 const DAYSET=[new Set(),new Set()];
-D.forEach(m=>{if(m.d)DAYSET[m.s].add(m.d);});
-function imgSrc(m){return IS_SERVED?'/img/'+m.k:PFX[m.s]+m.rel.split('/').map(encodeURIComponent).join('/');}
-function thumbSrc(m){return IS_SERVED?'/thumb/'+m.k:THUMB_DIR+'/'+m.k+'.jpg';}
-function cardSrc(m){return m.th?thumbSrc(m):imgSrc(m);}   /* small cached preview when available, original otherwise */
-function plain(m){
-  if(m.p===null){
+SHOTS.forEach(shot=>{if(shot.d)DAYSET[shot.s].add(shot.d);});
+function imgSrc(shot){return IS_SERVED?'/img/'+shot.k:PFX[shot.s]+shot.rel.split('/').map(encodeURIComponent).join('/');}
+function thumbSrc(shot){return IS_SERVED?'/thumb/'+shot.k:THUMB_DIR+'/'+shot.k+'.jpg';}
+function cardSrc(shot){return shot.th?thumbSrc(shot):imgSrc(shot);}   /* small cached preview when available, original otherwise */
+function plain(shot){
+  if(shot.p===null){
     let hms='';
-    if(m.t){const dt=new Date(m.t);hms=' '+pad2(dt.getUTCHours())+':'+pad2(dt.getUTCMinutes())+':'+pad2(dt.getUTCSeconds());}
-    m.p=fold(m.rel+' '+m.h+hms+' '+m.d+(m.pt?' patch '+m.pt[0]+' '+m.pt[0].split('.')[0]+'.x '+m.pt[1]+' '+m.pt[2]:''));
+    if(shot.t){const date=new Date(shot.t);hms=' '+pad2(date.getUTCHours())+':'+pad2(date.getUTCMinutes())+':'+pad2(date.getUTCSeconds());}
+    shot.p=fold(shot.rel+' '+shot.h+hms+' '+shot.d+(shot.pt?' patch '+shot.pt[0]+' '+shot.pt[0].split('.')[0]+'.x '+shot.pt[1]+' '+shot.pt[2]:''));
   }
-  return m.p;
+  return shot.p;
 }
 
 /* ---------- state ---------- */
 let curSource='local',curTab='all';
-let ci=0,mList=[],fromImm=false,isAuto=false,tmr=null,rstZ=null,zoomLv=1;
+let curIndex=0,mList=[],fromImm=false,isAuto=false,tmr=null,rstZ=null,zoomLv=1;
 let FAV=new Set();
-try{FAV=new Set(JSON.parse(lsGet(SK)||'[]'));}catch(e){}
+try{FAV=new Set(JSON.parse(lsGet(FAV_KEY)||'[]'));}catch(e){}
 let imAuto=true,imInspect=true,imImgSecs=8,imCount=12,imOriginalScroll=0;
 let imPool=[],imQueue=[],imPanels=[],imErrs=0,imIdleT=null;
 
@@ -4943,10 +4948,10 @@ function togThemePop(e){
 
 /* ---------- favourites ---------- */
 let CARDS=[],KEYMAP=new Map();
-function saveFav(){lsSet(SK,JSON.stringify([...FAV]));}
+function saveFav(){lsSet(FAV_KEY,JSON.stringify([...FAV]));}
 function favCount(){
   const si=SRCS.indexOf(curSource);let n=0;
-  for(let i=0;i<D.length;i++){if(D[i].s===si&&FAV.has(D[i].k))n++;}
+  for(let i=0;i<SHOTS.length;i++){if(SHOTS[i].s===si&&FAV.has(SHOTS[i].k))n++;}
   return n;
 }
 function updFavCount(){setNum($('fav-count'),favCount());}
@@ -4970,9 +4975,9 @@ function togFav(k){
   updModalFavBtn();
   if(curTab==='fav')applyFilters();
 }
-function togM(){const m=D[ci];if(m)togFav(m.k);}
+function togM(){const m=SHOTS[curIndex];if(m)togFav(m.k);}
 function updModalFavBtn(){
-  const m=D[ci],fb=$('mfav');
+  const m=SHOTS[curIndex],fb=$('mfav');
   if(!m||!fb)return;
   const on=FAV.has(m.k);
   fb.classList.toggle('fav-on',on);
@@ -4984,29 +4989,29 @@ let domIdx=[],visIdx=[],visSet=new Set(),seps=[],lastSepSig='',flipAnims=[],rndO
 const sortCache={};
 
 /* the date shown in a card footer: "Dec 20, 2026" + " · 12:00" (the time is hidden first when cards get narrow) */
-function cardDateHtml(m){
-  const cut=m.h.indexOf(' \u00b7 '),note=m.fd?' fd" title="Date taken from the file\'s modified date':'';
-  const text=cut<0?esc(m.h):'<span class="dd">'+esc(m.h.slice(0,cut))+'</span><span class="tt">'+esc(m.h.slice(cut))+'</span>';
+function cardDateHtml(shot){
+  const cut=shot.h.indexOf(' \u00b7 '),note=shot.fd?' fd" title="Date taken from the file\'s modified date':'';
+  const text=cut<0?esc(shot.h):'<span class="dd">'+esc(shot.h.slice(0,cut))+'</span><span class="tt">'+esc(shot.h.slice(cut))+'</span>';
   return '<span class="ss-subdate'+note+'">'+text+'</span>';
 }
-function cardFootHtml(m){
-  const patch=m.pt?'<span class="ss-patch" title="'+esc(patchLine(m))+'">'+esc(m.pt[0])+'</span>':'';
+function cardFootHtml(shot){
+  const patch=shot.pt?'<span class="ss-patch" title="'+esc(patchLine(shot))+'">'+esc(shot.pt[0])+'</span>':'';
   const fav='<button type="button" class="fav-btn" aria-pressed="false" aria-label="Toggle favourite" title="Favourite"></button>';
-  return '<div class="ss-foot" title="'+esc(m.h)+'">'+cardDateHtml(m)+patch+fav+'</div>';
+  return '<div class="ss-foot" title="'+esc(shot.h)+'">'+cardDateHtml(shot)+patch+fav+'</div>';
 }
-function cardHtml(m,i){
-  return '<article class="ss-card" data-i="'+i+'" data-k="'+m.k+'">'
-    +'<div class="ss-med" role="button" tabindex="0" aria-label="Open '+esc(maskName(m.n))+'"><img loading="lazy" decoding="async" alt="" src="'+cardSrc(m)+'"></div>'
-    +cardFootHtml(m)+'</article>';
+function cardHtml(shot,i){
+  return '<article class="ss-card" data-i="'+i+'" data-k="'+shot.k+'">'
+    +'<div class="ss-med" role="button" tabindex="0" aria-label="Open '+esc(maskName(shot.n))+'"><img loading="lazy" decoding="async" alt="" src="'+cardSrc(shot)+'"></div>'
+    +cardFootHtml(shot)+'</article>';
 }
 function buildGrid(){
-  const out=new Array(D.length);
-  for(let i=0;i<D.length;i++)out[i]=cardHtml(D[i],i);
+  const out=new Array(SHOTS.length);
+  for(let i=0;i<SHOTS.length;i++)out[i]=cardHtml(SHOTS[i],i);
   const g=$('grid');
   g.innerHTML=out.join('');
   CARDS=Array.from(g.children);
   CARDS.forEach(c=>KEYMAP.set(c.dataset.k,c));
-  domIdx=D.map((_,i)=>i);
+  domIdx=SHOTS.map((_,i)=>i);
   visIdx=domIdx.slice();
   visSet=new Set(visIdx);
   FAV.forEach(k=>{const c=KEYMAP.get(k);if(c)paintFav(c,true);});
@@ -5016,7 +5021,7 @@ $('grid').addEventListener('load',e=>{if(e.target.tagName==='IMG')e.target.class
 $('grid').addEventListener('error',e=>{
   const t=e.target;
   if(t.tagName!=='IMG')return;
-  const card=t.closest('.ss-card'),m=card&&D[+card.dataset.i];
+  const card=t.closest('.ss-card'),m=card&&SHOTS[+card.dataset.i];
   if(m&&m.th&&!t.dataset.fb){t.dataset.fb='1';t.src=imgSrc(m);return;}   /* preview missing -> fall back to the original */
   t.classList.add('ld','bad');
 },true);
@@ -5040,13 +5045,13 @@ function shuffle(arr){
 }
 function sortedIdx(mode){
   if(mode==='rnd'){
-    if(!rndOrder||rndOrder.length!==D.length)rndOrder=shuffle(D.map((_,i)=>i));
+    if(!rndOrder||rndOrder.length!==SHOTS.length)rndOrder=shuffle(SHOTS.map((_,i)=>i));
     return rndOrder;
   }
   if(!sortCache[mode]){
-    const a=D.map((_,i)=>i),old=mode==='old';
+    const a=SHOTS.map((_,i)=>i),old=mode==='old';
     a.sort((x,y)=>{
-      const tx=D[x].t,ty=D[y].t;
+      const tx=SHOTS[x].t,ty=SHOTS[y].t;
       if(!tx!==!ty)return tx?-1:1;          // undated captures always last
       const d=ty-tx;
       return (old?-d:d)||x-y;
@@ -5075,93 +5080,94 @@ function reorderGrid(order){
 const MONTHS_L=MONTHS.map(s=>s.toLowerCase()),WEEKDAYS_L=WEEKDAYS.map(s=>s.toLowerCase());
 /* common abbreviations of the expansion names */
 const EXP_ALIAS=new Map([['arr','A Realm Reborn'],['hw','Heavensward'],['sb','Stormblood'],['stb','Stormblood'],['shb','Shadowbringers'],['ew','Endwalker'],['dt','Dawntrail'],['ec','Evercold']]);
-function wtype(w){
-  if(/^\d+\.x?$/.test(w))return 'exp';                    // 6.x  (or "6.")
-  if(/^\d+\.\d+x$/.test(w))return 'prefix';               // 7.5x
-  if(/^\d+\.\d+[a-z]?$/.test(w))return 'patch';           // 7.58, 2.0b
-  if(EXP_ALIAS.has(w))return 'alias';                     // ARR, HW, StB, ShB, EW, DT, EC
-  if(/^\d{1,2}:\d{2}(:\d{2})?$/.test(w))return 'time';
-  if(/^(19|20)\d\d$/.test(w))return 'year';
-  if(w.length>=3&&MONTHS_L.some(n=>n.indexOf(w)===0))return 'month';
-  if(w.length>=3&&WEEKDAYS_L.some(n=>n.indexOf(w)===0))return 'weekday';
-  if(/^(0?[1-9]|[12]\d|3[01])$/.test(w))return 'day';
+function wtype(word){
+  if(/^\d+\.x?$/.test(word))return 'exp';                    // 6.x  (or "6.")
+  if(/^\d+\.\d+x$/.test(word))return 'prefix';               // 7.5x
+  if(/^\d+\.\d+[a-z]?$/.test(word))return 'patch';           // 7.58, 2.0b
+  if(EXP_ALIAS.has(word))return 'alias';                     // ARR, HW, StB, ShB, EW, DT, EC
+  if(/^\d{1,2}:\d{2}(:\d{2})?$/.test(word))return 'time';
+  if(/^(19|20)\d\d$/.test(word))return 'year';
+  if(word.length>=3&&MONTHS_L.some(name=>name.indexOf(word)===0))return 'month';
+  if(word.length>=3&&WEEKDAYS_L.some(name=>name.indexOf(word)===0))return 'weekday';
+  if(/^(0?[1-9]|[12]\d|3[01])$/.test(word))return 'day';
   return 'text';
 }
-function qinfo(m){
-  if(!m.qi){
-    const dt=m.t?new Date(m.t):null;
-    m.qi={mon:dt?dt.getUTCMonth():-1,wd:dt?dt.getUTCDay():-1,dom:dt?dt.getUTCDate():0,yr:m.d?m.d.slice(0,4):'',
-      time:dt?pad2(dt.getUTCHours())+':'+pad2(dt.getUTCMinutes())+':'+pad2(dt.getUTCSeconds()):''};
+function qinfo(shot){
+  if(!shot.qi){
+    const date=shot.t?new Date(shot.t):null;
+    shot.qi={mon:date?date.getUTCMonth():-1,wd:date?date.getUTCDay():-1,dom:date?date.getUTCDate():0,yr:shot.d?shot.d.slice(0,4):'',
+      time:date?pad2(date.getUTCHours())+':'+pad2(date.getUTCMinutes())+':'+pad2(date.getUTCSeconds()):''};
   }
-  return m.qi;
+  return shot.qi;
 }
-function wordMatch(m,w){
-  const t=wtype(w),q=qinfo(m);
-  switch(t){
+function wordMatch(shot,word){
+  const kind=wtype(word),info=qinfo(shot);
+  switch(kind){
     case 'exp':case 'prefix':case 'patch':{
-      if(!m.pt)return false;
-      const p=String(m.pt[0]).toLowerCase();
-      return t==='exp'?p.split('.')[0]===w.split('.')[0]:t==='prefix'?p.indexOf(w.slice(0,-1))===0:p===w;
+      if(!shot.pt)return false;
+      const patchNo=String(shot.pt[0]).toLowerCase();
+      return kind==='exp'?patchNo.split('.')[0]===word.split('.')[0]:kind==='prefix'?patchNo.indexOf(word.slice(0,-1))===0:patchNo===word;
     }
-    case 'alias':return !!m.pt&&fold(m.pt[1])===fold(EXP_ALIAS.get(w));
-    case 'time':return q.time.indexOf(w.length===4||w.length===7?'0'+w:w)===0;   // 10:00 means 10:00, not 22:10
-    case 'year':return q.yr===w;
-    case 'month':return q.mon>=0&&MONTHS_L[q.mon].indexOf(w)===0;
-    case 'weekday':return q.wd>=0&&WEEKDAYS_L[q.wd].indexOf(w)===0;
-    case 'day':return q.dom===+w;
+    case 'alias':return !!shot.pt&&fold(shot.pt[1])===fold(EXP_ALIAS.get(word));
+    case 'time':return info.time.indexOf(word.length===4||word.length===7?'0'+word:word)===0;   // 10:00 means 10:00, not 22:10
+    case 'year':return info.yr===word;
+    case 'month':return info.mon>=0&&MONTHS_L[info.mon].indexOf(word)===0;
+    case 'weekday':return info.wd>=0&&WEEKDAYS_L[info.wd].indexOf(word)===0;
+    case 'day':return info.dom===+word;
   }
-  return plain(m).indexOf(w)>=0;
+  return plain(shot).indexOf(word)>=0;
 }
 function parseQuery(raw){
   const terms=[];
   raw.split(',').forEach(piece=>{
     let txt=piece.trim();
     if(!txt)return;
-    let neg=false,mm=/^(?:-|!|not\s+)\s*(.*)$/i.exec(txt);
-    if(mm){neg=true;txt=mm[1].trim();}
+    let neg=false,negMatch=/^(?:-|!|not\s+)\s*(.*)$/i.exec(txt);
+    if(negMatch){neg=true;txt=negMatch[1].trim();}
     const alts=[];
-    fold(txt).split(/\s*\|\s*|\s+or\s+/).forEach(a=>{
-      const words=a.trim().split(/\s+/).filter(Boolean);
+    fold(txt).split(/\s*\|\s*|\s+or\s+/).forEach(alternative=>{
+      const words=alternative.trim().split(/\s+/).filter(Boolean);
       if(words.length)alts.push(words);
     });
     if(alts.length)terms.push({raw:piece.trim(),neg:neg,alts:alts});
   });
   return terms;
 }
-const termTest=(t,m)=>t.alts.some(ws=>ws.every(w=>wordMatch(m,w)))!==t.neg;
+const termTest=(term,shot)=>term.alts.some(words=>words.every(word=>wordMatch(shot,word)))!==term.neg;
 function compileQuery(raw){
   const terms=parseQuery(raw);
   if(!terms.length)return null;
-  const f=m=>terms.every(t=>termTest(t,m));
-  f.terms=terms;
-  return f;
+  const matcher=shot=>terms.every(term=>termTest(term,shot));
+  matcher.terms=terms;
+  return matcher;
 }
 /* ---- the "what am I filtering?" chips ---- */
-const ordinal=n=>n+(n%100>=11&&n%100<=13?'th':['th','st','nd','rd'][n%10]||'th');
-function describeWord(w){
-  switch(wtype(w)){
-    case 'exp':{const n=w.split('.')[0],r=PATCHES.find(p=>String(p[0]).split('.')[0]===n);return {t:'Expansion',l:(r?r[1]+' ('+n+'.x)':n+'.x')};}
-    case 'alias':return {t:'Expansion',l:EXP_ALIAS.get(w)};
-    case 'prefix':return {t:'Patch',l:'all '+w.slice(0,-1)+'x patches'};
-    case 'patch':{const r=PATCHES.find(p=>String(p[0]).toLowerCase()===w);return {t:'Patch',l:r?r[0]+' \u00b7 '+r[2]:w};}
-    case 'time':return {t:'Time',l:w};
-    case 'year':return {t:'Year',l:w};
-    case 'month':return {t:'Month',l:MONTHS[MONTHS_L.findIndex(n=>n.indexOf(w)===0)]};
-    case 'weekday':return {t:'Weekday',l:WEEKDAYS[WEEKDAYS_L.findIndex(n=>n.indexOf(w)===0)]+'s'};
-    case 'day':return {t:'Day',l:'the '+ordinal(+w)};
+const ordinal=num=>num+(num%100>=11&&num%100<=13?'th':['th','st','nd','rd'][num%10]||'th');
+/* a description is {t: what kind of filter it is, l: the label shown on the chip} */
+function describeWord(word){
+  switch(wtype(word)){
+    case 'exp':{const expNo=word.split('.')[0],row=PATCHES.find(patch=>String(patch[0]).split('.')[0]===expNo);return {t:'Expansion',l:(row?row[1]+' ('+expNo+'.x)':expNo+'.x')};}
+    case 'alias':return {t:'Expansion',l:EXP_ALIAS.get(word)};
+    case 'prefix':return {t:'Patch',l:'all '+word.slice(0,-1)+'x patches'};
+    case 'patch':{const row=PATCHES.find(patch=>String(patch[0]).toLowerCase()===word);return {t:'Patch',l:row?row[0]+' \u00b7 '+row[2]:word};}
+    case 'time':return {t:'Time',l:word};
+    case 'year':return {t:'Year',l:word};
+    case 'month':return {t:'Month',l:MONTHS[MONTHS_L.findIndex(name=>name.indexOf(word)===0)]};
+    case 'weekday':return {t:'Weekday',l:WEEKDAYS[WEEKDAYS_L.findIndex(name=>name.indexOf(word)===0)]+'s'};
+    case 'day':return {t:'Day',l:'the '+ordinal(+word)};
   }
-  if(w.length>=3){
-    const ex=[...new Set(PATCHES.filter(p=>fold(p[1]).indexOf(w)>=0).map(p=>p[1]))];
-    if(ex.length===1)return {t:'Expansion',l:ex[0]};
-    if(PATCHES.some(p=>fold(p[2]).indexOf(w)>=0))return {t:'Patch name',l:w};
+  if(word.length>=3){
+    const expansions=[...new Set(PATCHES.filter(patch=>fold(patch[1]).indexOf(word)>=0).map(patch=>patch[1]))];
+    if(expansions.length===1)return {t:'Expansion',l:expansions[0]};
+    if(PATCHES.some(patch=>fold(patch[2]).indexOf(word)>=0))return {t:'Patch name',l:word};
   }
-  return {t:'Text',l:w};
+  return {t:'Text',l:word};
 }
-const joinDescs=ds=>ds.map((d,i)=>(i?(d.t===ds[i-1].t?' and ':' '):'')+d.l).join('');
+const joinDescs=descs=>descs.map((desc,i)=>(i?(desc.t===descs[i-1].t?' and ':' '):'')+desc.l).join('');
 /* one alternative = one or more words: "december", "dec 20", "7.58" ... */
-function describeAlt(ws){
-  const ds=ws.map(describeWord),tags=[...new Set(ds.map(d=>d.t))];
-  return {t:tags.length===1?tags[0]:tags.every(x=>/^(Month|Day|Year|Weekday|Time)$/.test(x))?'Date':'Text',l:joinDescs(ds)};
+function describeAlt(words){
+  const descs=words.map(describeWord),tags=[...new Set(descs.map(desc=>desc.t))];
+  return {t:tags.length===1?tags[0]:tags.every(tag=>/^(Month|Day|Year|Weekday|Time)$/.test(tag))?'Date':'Text',l:joinDescs(descs)};
 }
 
 /* ---- conflicts: filters that can never be true together (e.g. patch 7.58 + March) ----
@@ -5170,181 +5176,181 @@ function describeAlt(ws){
 let _days=null;
 function dayTable(){
   if(_days)return _days;
-  const rows=PATCHES.map(p=>({p:p,s:Date.parse(p[3]+'T00:00:00Z')}));
+  const rows=PATCHES.map(patch=>({p:patch,s:Date.parse(patch[3]+'T00:00:00Z')}));
   const first=Date.UTC(2000,0,1),last=Math.floor(Date.now()/864e5)*864e5,days=[];
-  let ri=-1;
-  for(let t=first;t<=last;t+=864e5){
-    while(ri+1<rows.length&&rows[ri+1].s<=t)ri++;
-    const dt=new Date(t),cand=ri<0?[null]:(rows[ri].s===t&&ri>0?[rows[ri-1],rows[ri]]:[rows[ri]]);   // on a release day both patches have screenshots
-    days.push({t:t,mon:dt.getUTCMonth(),wd:dt.getUTCDay(),dom:dt.getUTCDate(),yr:String(dt.getUTCFullYear()),cand:cand});
+  let rowIdx=-1;
+  for(let time=first;time<=last;time+=864e5){
+    while(rowIdx+1<rows.length&&rows[rowIdx+1].s<=time)rowIdx++;
+    const date=new Date(time),cand=rowIdx<0?[null]:(rows[rowIdx].s===time&&rowIdx>0?[rows[rowIdx-1],rows[rowIdx]]:[rows[rowIdx]]);   // on a release day both patches have screenshots
+    days.push({t:time,mon:date.getUTCMonth(),wd:date.getUTCDay(),dom:date.getUTCDate(),yr:String(date.getUTCFullYear()),cand:cand});
   }
   _days=days;return days;
 }
-const isRowWord=w=>{const t=wtype(w);return t==='exp'||t==='alias'||t==='prefix'||t==='patch'||(t==='text'&&w.length>=3&&PATCHES.some(p=>fold(p[1]).indexOf(w)>=0||fold(p[2]).indexOf(w)>=0));};
-const isDateWord=w=>/^(year|month|weekday|day)$/.test(wtype(w));
-function slotWord(w,day,row,only){      // true / false for what we can judge, true for what we can't
-  const t=wtype(w);
-  if(isRowWord(w)&&only!=='date'){
+const isRowWord=word=>{const kind=wtype(word);return kind==='exp'||kind==='alias'||kind==='prefix'||kind==='patch'||(kind==='text'&&word.length>=3&&PATCHES.some(patch=>fold(patch[1]).indexOf(word)>=0||fold(patch[2]).indexOf(word)>=0));};
+const isDateWord=word=>/^(year|month|weekday|day)$/.test(wtype(word));
+function slotWord(word,day,row,only){      // true / false for what we can judge, true for what we can't
+  const kind=wtype(word);
+  if(isRowWord(word)&&only!=='date'){
     if(!row)return false;
-    const p=String(row.p[0]).toLowerCase();
-    if(t==='exp')return p.split('.')[0]===w.split('.')[0];
-    if(t==='prefix')return p.indexOf(w.slice(0,-1))===0;
-    if(t==='patch')return p===w;
-    if(t==='alias')return fold(row.p[1])===fold(EXP_ALIAS.get(w));
-    return fold(row.p[1]).indexOf(w)>=0||fold(row.p[2]).indexOf(w)>=0;
+    const patchNo=String(row.p[0]).toLowerCase();
+    if(kind==='exp')return patchNo.split('.')[0]===word.split('.')[0];
+    if(kind==='prefix')return patchNo.indexOf(word.slice(0,-1))===0;
+    if(kind==='patch')return patchNo===word;
+    if(kind==='alias')return fold(row.p[1])===fold(EXP_ALIAS.get(word));
+    return fold(row.p[1]).indexOf(word)>=0||fold(row.p[2]).indexOf(word)>=0;
   }
-  if(isDateWord(w)&&only!=='row'){
-    return t==='year'?day.yr===w:t==='month'?MONTHS_L[day.mon].indexOf(w)===0:t==='weekday'?WEEKDAYS_L[day.wd].indexOf(w)===0:day.dom===+w;
+  if(isDateWord(word)&&only!=='row'){
+    return kind==='year'?day.yr===word:kind==='month'?MONTHS_L[day.mon].indexOf(word)===0:kind==='weekday'?WEEKDAYS_L[day.wd].indexOf(word)===0:day.dom===+word;
   }
   return true;
 }
-const termJudgeable=t=>!t.neg||t.alts.every(ws=>ws.every(w=>isRowWord(w)||isDateWord(w)));
-function slotTerm(t,day,row,only){
-  if(!termJudgeable(t))return true;
-  return t.alts.some(ws=>ws.every(w=>slotWord(w,day,row,only)))!==t.neg;
+const termJudgeable=term=>!term.neg||term.alts.every(words=>words.every(word=>isRowWord(word)||isDateWord(word)));
+function slotTerm(term,day,row,only){
+  if(!termJudgeable(term))return true;
+  return term.alts.some(words=>words.every(word=>slotWord(word,day,row,only)))!==term.neg;
 }
 function possible(terms,only){
   const days=dayTable();
   for(let i=0;i<days.length;i++){
-    const d=days[i];
-    for(let c=0;c<d.cand.length;c++){const r=d.cand[c];if(terms.every(t=>slotTerm(t,d,r,only)))return true;}
+    const day=days[i];
+    for(let candIdx=0;candIdx<day.cand.length;candIdx++){const row=day.cand[candIdx];if(terms.every(term=>slotTerm(term,day,row,only)))return true;}
   }
   return false;
 }
 function liveSpan(terms){        // first and last day on which the patch/expansion part of these filters holds
-  let a=null,b=null;const days=dayTable();
-  days.forEach(d=>{if(d.cand.some(r=>r&&terms.every(t=>slotTerm(t,d,r,'row')))){if(a===null)a=d.t;b=d.t;}});
-  return a===null?null:[a,b];
+  let first=null,last=null;const days=dayTable();
+  days.forEach(day=>{if(day.cand.some(row=>row&&terms.every(term=>slotTerm(term,day,row,'row')))){if(first===null)first=day.t;last=day.t;}});
+  return first===null?null:[first,last];
 }
-function spanDay(t){const d=new Date(t);return d.getUTCDate()+' '+MON3[d.getUTCMonth()]+' '+d.getUTCFullYear();}
-function fmtSpan(s){const days=dayTable();return spanDay(s[0])+' \u2013 '+(s[1]===days[days.length-1].t?'now':spanDay(s[1]));}
-function conflictMessage(ts){
-  const words=ts.flatMap(t=>t.alts.flat()),rowW=words.filter(isRowWord),dateW=words.filter(isDateWord);
-  const plainTerms=ts.every(t=>!t.neg),q=s=>'\u201c'+s+'\u201d';
-  const lab=t=>q(t.alts.map(ws=>describeAlt(ws).l).join(' or '));
-  const uniq=a=>[...new Set(a)];
+function spanDay(time){const date=new Date(time);return date.getUTCDate()+' '+MON3[date.getUTCMonth()]+' '+date.getUTCFullYear();}
+function fmtSpan(span){const days=dayTable();return spanDay(span[0])+' \u2013 '+(span[1]===days[days.length-1].t?'now':spanDay(span[1]));}
+function conflictMessage(terms){
+  const words=terms.flatMap(term=>term.alts.flat()),rowW=words.filter(isRowWord),dateW=words.filter(isDateWord);
+  const plainTerms=terms.every(term=>!term.neg),quote=span=>'\u201c'+span+'\u201d';
+  const lab=term=>quote(term.alts.map(words=>describeAlt(words).l).join(' or '));
+  const uniq=list=>[...new Set(list)];
   if(plainTerms&&rowW.length&&dateW.length){
-    const sp=liveSpan(ts.map(t=>({neg:false,alts:t.alts.map(ws=>ws.filter(isRowWord)).filter(ws=>ws.length)})).filter(t=>t.alts.length));
-    const rl=q(joinDescs(uniq(rowW).map(describeWord))),dl=q(joinDescs(uniq(dateW).map(describeWord)));
-    return sp?rl+' was live '+fmtSpan(sp)+', so it can\u2019t be combined with '+dl+'.':rl+' and '+dl+' can\u2019t be combined.';
+    const liveRange=liveSpan(terms.map(term=>({neg:false,alts:term.alts.map(words=>words.filter(isRowWord)).filter(words=>words.length)})).filter(term=>term.alts.length));
+    const rowText=quote(joinDescs(uniq(rowW).map(describeWord))),dateText=quote(joinDescs(uniq(dateW).map(describeWord)));
+    return liveRange?rowText+' was live '+fmtSpan(liveRange)+', so it can\u2019t be combined with '+dateText+'.':rowText+' and '+dateText+' can\u2019t be combined.';
   }
-  if(plainTerms&&rowW.length&&!dateW.length&&ts.length>1){
-    return ts.map(t=>{const s=liveSpan([t]);return lab(t)+' was live '+(s?fmtSpan(s):'never');}).join(' and ')+', so they can\u2019t be combined.';
+  if(plainTerms&&rowW.length&&!dateW.length&&terms.length>1){
+    return terms.map(term=>{const span=liveSpan([term]);return lab(term)+' was live '+(span?fmtSpan(span):'never');}).join(' and ')+', so they can\u2019t be combined.';
   }
-  if(ts.length===2&&ts.some(t=>t.neg&&t.alts.every(ws=>ws.every(isDateWord)))&&ts.some(t=>!t.neg&&t.alts.every(ws=>ws.every(isRowWord)))){
-    const pos=ts.find(t=>!t.neg),ng=ts.find(t=>t.neg),s=liveSpan([pos]);
-    return lab(pos)+' was live '+(s?fmtSpan(s):'never')+', which is entirely inside '+lab(ng)+', so leaving that out removes everything.';
+  if(terms.length===2&&terms.some(term=>term.neg&&term.alts.every(words=>words.every(isDateWord)))&&terms.some(term=>!term.neg&&term.alts.every(words=>words.every(isRowWord)))){
+    const pos=terms.find(term=>!term.neg),negTerm=terms.find(term=>term.neg),span=liveSpan([pos]);
+    return lab(pos)+' was live '+(span?fmtSpan(span):'never')+', which is entirely inside '+lab(negTerm)+', so leaving that out removes everything.';
   }
-  if(ts.length===1&&plainTerms&&rowW.length&&!dateW.length){
-    const rs=PATCHES.filter(p=>ts[0].alts.some(ws=>ws.every(w=>slotWord(w,{},{p:p},'row')))).map(p=>Date.parse(p[3]+'T00:00:00Z'));
-    if(rs.length&&Math.min(...rs)>Date.now())return lab(ts[0])+' isn\u2019t out yet: it goes live on '+spanDay(Math.min(...rs))+'.';
+  if(terms.length===1&&plainTerms&&rowW.length&&!dateW.length){
+    const releaseDays=PATCHES.filter(patch=>terms[0].alts.some(words=>words.every(word=>slotWord(word,{},{p:patch},'row')))).map(patch=>Date.parse(patch[3]+'T00:00:00Z'));
+    if(releaseDays.length&&Math.min(...releaseDays)>Date.now())return lab(terms[0])+' isn\u2019t out yet: it goes live on '+spanDay(Math.min(...releaseDays))+'.';
   }
-  if(ts.length===1)return lab(ts[0])+' can\u2019t match any date.';
-  return ts.map(t=>(t.neg?'not ':'')+lab(t)).join(' and ')+' can\u2019t be combined.';
+  if(terms.length===1)return lab(terms[0])+' can\u2019t match any date.';
+  return terms.map(term=>(term.neg?'not ':'')+lab(term)).join(' and ')+' can\u2019t be combined.';
 }
-const qq=s=>'\u201c'+s+'\u201d',qlab=t=>qq(t.alts.map(ws=>describeAlt(ws).l).join(' or '));
-const rawOf=(neg,alts)=>(neg?'-':'')+alts.map(ws=>ws.join(' ')).join(' or ');
+const quoteText=text=>'\u201c'+text+'\u201d',qlab=term=>quoteText(term.alts.map(words=>describeAlt(words).l).join(' or '));
+const rawOf=(neg,alts)=>(neg?'-':'')+alts.map(words=>words.join(' ')).join(' or ');
 function findConflicts(terms){
   const out=[],bad=new Set();
-  const rm=i=>({label:'Remove '+(terms[i].neg?'the leave-out ':'')+qlab(terms[i]),kind:'term',i:i});
-  terms.forEach((t,i)=>{if(!possible([t])){out.push({idx:[i],msg:conflictMessage([t]),fixes:[rm(i)]});bad.add(i);}});
+  const removeFix=i=>({label:'Remove '+(terms[i].neg?'the leave-out ':'')+qlab(terms[i]),kind:'term',i:i});
+  terms.forEach((term,i)=>{if(!possible([term])){out.push({idx:[i],msg:conflictMessage([term]),fixes:[removeFix(i)]});bad.add(i);}});
   for(let i=0;i<terms.length;i++){
     if(bad.has(i))continue;
     for(let j=i+1;j<terms.length;j++){
       if(bad.has(j))continue;
-      if(!possible([terms[i],terms[j]]))out.push({idx:[i,j],msg:conflictMessage([terms[i],terms[j]]),fixes:[rm(i),rm(j)]});
+      if(!possible([terms[i],terms[j]]))out.push({idx:[i,j],msg:conflictMessage([terms[i],terms[j]]),fixes:[removeFix(i),removeFix(j)]});
     }
   }
   /* an option inside an "either" that the other filters rule out, e.g. "dawntrail or endwalker, -ew" */
-  terms.forEach((t,i)=>{
-    if(bad.has(i)||t.neg||t.alts.length<2)return;
-    const others=terms.filter((x,k)=>k!==i),alive=ws=>possible([{neg:false,alts:[ws]}].concat(others));
-    if(!t.alts.some(alive))return;
-    t.alts.forEach((ws,a)=>{
-      if(alive(ws))return;
-      const k=terms.findIndex((x,k)=>k!==i&&!possible([{neg:false,alts:[ws]},x])),opt=qq(describeAlt(ws).l);
-      const why=k<0?'your other filters rule it out':terms[k].neg?qlab(terms[k])+' is left out':'it can\u2019t be combined with '+qlab(terms[k]);
-      const rest=t.alts.filter((x,b)=>b!==a);
-      out.push({idx:k<0?[i]:[i,k],msg:opt+' is one of the options in '+qlab(t)+', but '+why+', so it can never match.',
+  terms.forEach((term,i)=>{
+    if(bad.has(i)||term.neg||term.alts.length<2)return;
+    const others=terms.filter((other,otherIdx)=>otherIdx!==i),alive=words=>possible([{neg:false,alts:[words]}].concat(others));
+    if(!term.alts.some(alive))return;
+    term.alts.forEach((words,altIdx)=>{
+      if(alive(words))return;
+      const blockerIdx=terms.findIndex((other,otherIdx)=>otherIdx!==i&&!possible([{neg:false,alts:[words]},other])),opt=quoteText(describeAlt(words).l);
+      const why=blockerIdx<0?'your other filters rule it out':terms[blockerIdx].neg?qlab(terms[blockerIdx])+' is left out':'it can\u2019t be combined with '+qlab(terms[blockerIdx]);
+      const rest=term.alts.filter((alt,pos)=>pos!==altIdx);
+      out.push({idx:blockerIdx<0?[i]:[i,blockerIdx],msg:opt+' is one of the options in '+qlab(term)+', but '+why+', so it can never match.',
         fixes:[{label:'Remove '+opt+' from the either',kind:'alt',i:i,raw:rawOf(false,rest)}]});
     });
   });
-  if(!out.length&&terms.length>2&&!possible(terms))out.push({idx:terms.map((t,i)=>i),msg:'These filters can\u2019t all be combined.',fixes:[]});
+  if(!out.length&&terms.length>2&&!possible(terms))out.push({idx:terms.map((term,i)=>i),msg:'These filters can\u2019t all be combined.',fixes:[]});
   return out;
 }
 /* how many screenshots in the current folder one filter matches on its own */
-function termMatchCount(t){
-  const si=SRCS.indexOf(curSource);
-  let n=0;
-  for(let k=0;k<D.length;k++)if(D[k].s===si&&termTest(t,D[k]))n++;
-  return n;
+function termMatchCount(term){
+  const sourceIdx=SRCS.indexOf(curSource);
+  let count=0;
+  for(let i=0;i<SHOTS.length;i++)if(SHOTS[i].s===sourceIdx&&termTest(term,SHOTS[i]))count++;
+  return count;
 }
 /* the text inside a chip: a type label plus the value, or "Either"/"Leave out" with each option typed */
-function chipBodyHtml(t){
-  const alts=t.alts.map(describeAlt);
-  if(!t.neg&&alts.length===1)return '<b>'+esc(alts[0].t)+'</b><span class="ql">'+esc(alts[0].l)+'</span>';
-  const seg=a=>'<span class="qseg"><em>'+esc(a.t)+'</em>'+esc(a.l)+'</span>';
-  return '<b>'+(t.neg?'Leave out':'Either')+'</b>'+alts.map(seg).join('<span class="qor">or</span>');
+function chipBodyHtml(term){
+  const alts=term.alts.map(describeAlt);
+  if(!term.neg&&alts.length===1)return '<b>'+esc(alts[0].t)+'</b><span class="ql">'+esc(alts[0].l)+'</span>';
+  const seg=alt=>'<span class="qseg"><em>'+esc(alt.t)+'</em>'+esc(alt.l)+'</span>';
+  return '<b>'+(term.neg?'Leave out':'Either')+'</b>'+alts.map(seg).join('<span class="qor">or</span>');
 }
-function chipTip(n,clash){
+function chipTip(count,clash){
   if(clash)return 'This filter can never match together with another one \u2013 see the warning below';
-  if(!n)return 'Nothing matches this filter on its own';
-  return n.toLocaleString()+' screenshot'+(n===1?'':'s')+' match this filter on its own';
+  if(!count)return 'Nothing matches this filter on its own';
+  return count.toLocaleString()+' screenshot'+(count===1?'':'s')+' match this filter on its own';
 }
-function chipHtml(t,i,clash){
-  const n=termMatchCount(t);
-  const cls='qchip'+(t.neg?' neg':'')+(n?'':' zero')+(clash?' clash':'');
-  return '<span class="'+cls+'" title="'+esc(chipTip(n,clash))+'">'
-    +(clash?'<u class="qwarn">!</u>':'')+chipBodyHtml(t)+'<i>'+n.toLocaleString()+'</i>'
+function chipHtml(term,i,clash){
+  const count=termMatchCount(term);
+  const cls='qchip'+(term.neg?' neg':'')+(count?'':' zero')+(clash?' clash':'');
+  return '<span class="'+cls+'" title="'+esc(chipTip(count,clash))+'">'
+    +(clash?'<u class="qwarn">!</u>':'')+chipBodyHtml(term)+'<i>'+count.toLocaleString()+'</i>'
     +'<button type="button" class="qx" data-i="'+i+'" aria-label="Remove this filter">&times;</button></span>';
 }
-function qchipsHtml(f,conf){
-  const inC=new Set(conf.flatMap(c=>c.idx));
-  return f.terms.map((t,i)=>chipHtml(t,i,inC.has(i))).join('');
+function qchipsHtml(matcher,conf){
+  const inC=new Set(conf.flatMap(conflict=>conflict.idx));
+  return matcher.terms.map((term,i)=>chipHtml(term,i,inC.has(i))).join('');
 }
 /* a warning about filters that cannot work together, with one button per suggested fix */
-function fixButtonHtml(x){
-  return '<button type="button" class="qfix" data-kind="'+x.kind+'" data-i="'+x.i+'"'
-    +(x.raw!==undefined?' data-raw="'+esc(x.raw)+'"':'')+'>'+esc(x.label)+'</button>';
+function fixButtonHtml(fix){
+  return '<button type="button" class="qfix" data-kind="'+fix.kind+'" data-i="'+fix.i+'"'
+    +(fix.raw!==undefined?' data-raw="'+esc(fix.raw)+'"':'')+'>'+esc(fix.label)+'</button>';
 }
-function noteHtml(c){
-  const fixes=c.fixes.length?'<span class="qfixes"><em>Fix:</em>'+c.fixes.map(fixButtonHtml).join('')+'</span>':'';
-  return '<div class="qnote"><u class="qwarn">!</u><span>'+esc(c.msg)+fixes+'</span></div>';
+function noteHtml(conflict){
+  const fixes=conflict.fixes.length?'<span class="qfixes"><em>Fix:</em>'+conflict.fixes.map(fixButtonHtml).join('')+'</span>':'';
+  return '<div class="qnote"><u class="qwarn">!</u><span>'+esc(conflict.msg)+fixes+'</span></div>';
 }
 function renderQChips(){
-  const f=compileQuery($('fq').value),strip=$('qstrip');
-  let h='',notes='';
-  if(f){
-    const conf=findConflicts(f.terms);
-    h=qchipsHtml(f,conf);
+  const matcher=compileQuery($('fq').value),strip=$('qstrip');
+  let chipsHtml='',notes='';
+  if(matcher){
+    const conf=findConflicts(matcher.terms);
+    chipsHtml=qchipsHtml(matcher,conf);
     notes=conf.map(noteHtml).join('');
   }
-  $('qchips').innerHTML=h+notes;
-  strip.innerHTML=h?'<span class="qlbl">Filtering by</span>'+h+'<button type="button" class="qclear" id="qclear">Clear all</button>'+notes:'';
-  strip.classList.toggle('hid',!h);
+  $('qchips').innerHTML=chipsHtml+notes;
+  strip.innerHTML=chipsHtml?'<span class="qlbl">Filtering by</span>'+chipsHtml+'<button type="button" class="qclear" id="qclear">Clear all</button>'+notes:'';
+  strip.classList.toggle('hid',!chipsHtml);
 }
 ['qchips','qstrip'].forEach(id=>$(id).addEventListener('click',e=>{
-  const x=e.target.closest('.qx'),c=e.target.closest('#qclear'),fx=e.target.closest('.qfix');
-  if(!x&&!c&&!fx)return;
-  const f=compileQuery($('fq').value);
-  if(!f)return;
+  const removeBtn=e.target.closest('.qx'),clearBtn=e.target.closest('#qclear'),fixBtn=e.target.closest('.qfix');
+  if(!removeBtn&&!clearBtn&&!fixBtn)return;
+  const matcher=compileQuery($('fq').value);
+  if(!matcher)return;
   let keep=[];
-  if(x)keep=f.terms.filter((t,i)=>i!==+x.dataset.i).map(t=>t.raw);
-  else if(fx)keep=f.terms.map((t,i)=>i!==+fx.dataset.i?t.raw:fx.dataset.kind==='alt'?fx.dataset.raw:null).filter(r=>r!==null);
+  if(removeBtn)keep=matcher.terms.filter((term,i)=>i!==+removeBtn.dataset.i).map(term=>term.raw);
+  else if(fixBtn)keep=matcher.terms.map((term,i)=>i!==+fixBtn.dataset.i?term.raw:fixBtn.dataset.kind==='alt'?fixBtn.dataset.raw:null).filter(rawText=>rawText!==null);
   setTimeout(()=>{$('fq').value=keep.join(', ');applyFilters();},0);   // after the click has finished, so the filter pop-up stays open
 }));
 function computeVisible(order){
-  const q=compileQuery($('fq').value);
+  const matcher=compileQuery($('fq').value);
   let from=$('ffrom').value,to=$('fto').value;
-  if(from&&to&&from>to){const x=from;from=to;to=x;}
-  const si=SRCS.indexOf(curSource),favOnly=curTab==='fav',out=[];
-  for(let k=0;k<order.length;k++){
-    const i=order[k],m=D[i];
-    if(m.s!==si)continue;
-    if(favOnly&&!FAV.has(m.k))continue;
-    if(from&&(!m.d||m.d<from))continue;
-    if(to&&(!m.d||m.d>to))continue;
-    if(q&&!q(m))continue;
+  if(from&&to&&from>to){const swap=from;from=to;to=swap;}
+  const sourceIdx=SRCS.indexOf(curSource),favOnly=curTab==='fav',out=[];
+  for(let pos=0;pos<order.length;pos++){
+    const i=order[pos],shot=SHOTS[i];
+    if(shot.s!==sourceIdx)continue;
+    if(favOnly&&!FAV.has(shot.k))continue;
+    if(from&&(!shot.d||shot.d<from))continue;
+    if(to&&(!shot.d||shot.d>to))continue;
+    if(matcher&&!matcher(shot))continue;
     out.push(i);
   }
   return out;
@@ -5431,7 +5437,7 @@ function buildSeps(visible){
   if(!$('fsep').checked||$('fsort').value==='rnd'||!visible.length){lastSepSig='';return;}
   const groups=[];
   for(let k=0;k<visible.length;k++){
-    const i=visible[k],m=D[i],key=m.d?m.d.slice(0,7):'none';
+    const i=visible[k],m=SHOTS[i],key=m.d?m.d.slice(0,7):'none';
     let g=groups[groups.length-1];
     if(!g||g.key!==key){g={key:key,y:m.d?m.d.slice(0,4):'',mo:m.d?+m.d.slice(5,7):0,first:i,count:0};groups.push(g);}
     g.count++;
@@ -5575,48 +5581,48 @@ function setTab(t){
 }
 
 /* ---------- custom scrollbar (pointer events: mouse + touch + pen) ---------- */
-const cs=$('cscroll'),ct=$('cthumb');
+const scrollBox=$('cscroll'),scrollThumb=$('cthumb');
 let isDrag=false,dragY=0,dragTop=0,scrollTimer=0,scRaf=0;
 function showScroll(){
-  cs.classList.add('visible');
+  scrollBox.classList.add('visible');
   clearTimeout(scrollTimer);
-  scrollTimer=setTimeout(()=>{if(!isDrag)cs.classList.remove('visible');},850);
+  scrollTimer=setTimeout(()=>{if(!isDrag)scrollBox.classList.remove('visible');},850);
 }
 function updScroll(){
   const sh=document.documentElement.scrollHeight,ch=window.innerHeight;
-  if(sh<=ch+4||getFsEl()){cs.classList.add('hid');return;}
-  cs.classList.remove('hid');
-  const trk=cs.clientHeight,th=Math.max(44,trk*(ch/sh)),maxT=Math.max(0,trk-th);
+  if(sh<=ch+4||getFsEl()){scrollBox.classList.add('hid');return;}
+  scrollBox.classList.remove('hid');
+  const trk=scrollBox.clientHeight,th=Math.max(44,trk*(ch/sh)),maxT=Math.max(0,trk-th);
   const top=(sh>ch?window.scrollY/(sh-ch):0)*maxT;
-  ct.style.height=th+'px';
-  ct.style.transform='translate3d(0,'+top+'px,0)';
-  ct._top=top;
+  scrollThumb.style.height=th+'px';
+  scrollThumb.style.transform='translate3d(0,'+top+'px,0)';
+  scrollThumb._top=top;
 }
 function thumbScrollTo(top){
-  const maxT=cs.clientHeight-ct.offsetHeight;
+  const maxT=scrollBox.clientHeight-scrollThumb.offsetHeight;
   if(maxT<=0)return;
   const sh=document.documentElement.scrollHeight-window.innerHeight;
   window.scrollTo({top:clamp(top/maxT,0,1)*sh,behavior:'auto'});
 }
-ct.addEventListener('pointerdown',e=>{
+scrollThumb.addEventListener('pointerdown',e=>{
   e.preventDefault();e.stopPropagation();
-  isDrag=true;dragY=e.clientY;dragTop=ct._top||0;
-  try{ct.setPointerCapture(e.pointerId);}catch(x){}
-  ct.classList.add('drag');
+  isDrag=true;dragY=e.clientY;dragTop=scrollThumb._top||0;
+  try{scrollThumb.setPointerCapture(e.pointerId);}catch(x){}
+  scrollThumb.classList.add('drag');
   document.documentElement.classList.add('dragging');
 });
-ct.addEventListener('pointermove',e=>{if(isDrag)thumbScrollTo(dragTop+(e.clientY-dragY));});
+scrollThumb.addEventListener('pointermove',e=>{if(isDrag)thumbScrollTo(dragTop+(e.clientY-dragY));});
 const endDrag=()=>{
   if(!isDrag)return;
-  isDrag=false;ct.classList.remove('drag');
+  isDrag=false;scrollThumb.classList.remove('drag');
   document.documentElement.classList.remove('dragging');
   showScroll();
 };
-ct.addEventListener('pointerup',endDrag);
-ct.addEventListener('pointercancel',endDrag);
-cs.addEventListener('pointerdown',e=>{
-  if(e.target===ct)return;
-  thumbScrollTo(e.clientY-cs.getBoundingClientRect().top-ct.offsetHeight/2);
+scrollThumb.addEventListener('pointerup',endDrag);
+scrollThumb.addEventListener('pointercancel',endDrag);
+scrollBox.addEventListener('pointerdown',e=>{
+  if(e.target===scrollThumb)return;
+  thumbScrollTo(e.clientY-scrollBox.getBoundingClientRect().top-scrollThumb.offsetHeight/2);
 });
 window.addEventListener('scroll',()=>{
   if(scRaf)return;
@@ -5686,7 +5692,7 @@ document.addEventListener('click',e=>{
 });
 
 /* ---------- custom date picker ---------- */
-const DP={from:{open:false,y:0,m:0,view:'days'},to:{open:false,y:0,m:0,view:'days'}};
+const datePicker={from:{open:false,y:0,m:0,view:'days'},to:{open:false,y:0,m:0,view:'days'}};
 function isoOf(y,m,d){return y+'-'+pad2(m+1)+'-'+pad2(d);}
 function todayIso(){const t=new Date();return isoOf(t.getFullYear(),t.getMonth(),t.getDate());}
 function fmtDay(iso){
@@ -5698,20 +5704,20 @@ function fpopClick(e){
   e.stopPropagation();
   if(!(e.target.closest&&e.target.closest('.dp')))dpCloseAll();
 }
-function dpAnyOpen(){return DP.from.open||DP.to.open;}
+function dpAnyOpen(){return datePicker.from.open||datePicker.to.open;}
 function dpCloseAll(){
   ['from','to'].forEach(k=>{
-    if(!DP[k].open)return;
-    DP[k].open=false;
+    if(!datePicker[k].open)return;
+    datePicker[k].open=false;
     $('dp-'+k+'-pop').classList.add('hid');
     $('dp-'+k+'-btn').classList.remove('open');
   });
 }
 function dpToggle(k){
-  const was=DP[k].open;
+  const was=datePicker[k].open;
   dpCloseAll();
   if(was)return;
-  const st=DP[k];
+  const st=datePicker[k];
   let base=$('f'+k).value;
   if(!base){
     const days=[...DAYSET[SRCS.indexOf(curSource)]].sort();
@@ -5724,7 +5730,7 @@ function dpToggle(k){
   $('dp-'+k+'-btn').classList.add('open');
 }
 function dpRender(k){
-  const st=DP[k],pop=$('dp-'+k+'-pop'),days=DAYSET[SRCS.indexOf(curSource)];
+  const st=datePicker[k],pop=$('dp-'+k+'-pop'),days=DAYSET[SRCS.indexOf(curSource)];
   const vals=[$('ffrom').value,$('fto').value].filter(Boolean).sort();
   const q="'"+k+"'";
   let h='<div class="dp-body">';
@@ -5764,7 +5770,7 @@ function dpRender(k){
   pop.innerHTML=h;
 }
 function dpStep(k,delta){
-  const st=DP[k];
+  const st=datePicker[k];
   if(Math.abs(delta)===12){st.y+=delta/12;}
   else{
     st.m+=delta;
@@ -5773,8 +5779,8 @@ function dpStep(k,delta){
   }
   dpRender(k);
 }
-function dpView(k,v){DP[k].view=v;dpRender(k);}
-function dpMonth(k,i){DP[k].m=i;DP[k].view='days';dpRender(k);}
+function dpView(k,v){datePicker[k].view=v;dpRender(k);}
+function dpMonth(k,i){datePicker[k].m=i;datePicker[k].view='days';dpRender(k);}
 function dpSetVal(k,iso){
   $('f'+k).value=iso||'';
   $('dp-'+k+'-txt').textContent=fmtDay(iso);
@@ -5826,34 +5832,34 @@ function attachZoom(el){
 let fsWin={list:null,lo:0,hi:0},fsBtns=new Map(),fsActive=null;
 const FS_BUF=25;
 function buildFilmstrip(){
-  const s=$('filmstrip');
-  const pos=Math.max(0,mList.indexOf(ci));
-  const inWin=fsWin.list===mList&&fsBtns.has(ci)&&(pos-fsWin.lo>=6||fsWin.lo===0)&&(fsWin.hi-pos>6||fsWin.hi===mList.length);
+  const strip=$('filmstrip');
+  const pos=Math.max(0,mList.indexOf(curIndex));
+  const inWin=fsWin.list===mList&&fsBtns.has(curIndex)&&(pos-fsWin.lo>=6||fsWin.lo===0)&&(fsWin.hi-pos>6||fsWin.hi===mList.length);
   if(!inWin){
-    clearEl(s);fsBtns=new Map();fsActive=null;
+    clearEl(strip);fsBtns=new Map();fsActive=null;
     const lo=Math.max(0,pos-FS_BUF),hi=Math.min(mList.length,pos+FS_BUF+1);
     const frag=document.createDocumentFragment();
-    for(let k=lo;k<hi;k++){
-      const idx=mList[k],b=document.createElement('button');
-      b.type='button';b.dataset.i=idx;b.setAttribute('aria-label','Show '+maskName(D[idx].n));
+    for(let pos=lo;pos<hi;pos++){
+      const idx=mList[pos],button=document.createElement('button');
+      button.type='button';button.dataset.i=idx;button.setAttribute('aria-label','Show '+maskName(SHOTS[idx].n));
       const img=document.createElement('img');
-      img.loading='lazy';img.decoding='async';img.alt='';img.src=cardSrc(D[idx]);
-      if(D[idx].th)img.onerror=()=>{if(!img.dataset.fb){img.dataset.fb='1';img.src=imgSrc(D[idx]);}};
-      b.appendChild(img);frag.appendChild(b);fsBtns.set(idx,b);
+      img.loading='lazy';img.decoding='async';img.alt='';img.src=cardSrc(SHOTS[idx]);
+      if(SHOTS[idx].th)img.onerror=()=>{if(!img.dataset.fb){img.dataset.fb='1';img.src=imgSrc(SHOTS[idx]);}};
+      button.appendChild(img);frag.appendChild(button);fsBtns.set(idx,button);
     }
-    s.appendChild(frag);
+    strip.appendChild(frag);
     fsWin={list:mList,lo:lo,hi:hi};
   }
   if(fsActive)fsActive.classList.remove('active');
-  fsActive=fsBtns.get(ci)||null;
+  fsActive=fsBtns.get(curIndex)||null;
   if(fsActive){
     fsActive.classList.add('active');
-    s.scrollTo({left:fsActive.offsetLeft-s.clientWidth/2+fsActive.offsetWidth/2,behavior:REDUCE||!inWin?'auto':'smooth'});
+    strip.scrollTo({left:fsActive.offsetLeft-strip.clientWidth/2+fsActive.offsetWidth/2,behavior:REDUCE||!inWin?'auto':'smooth'});
   }
 }
 $('filmstrip').addEventListener('click',e=>{
-  const b=e.target.closest('button');
-  if(b&&b.dataset.i)showM(+b.dataset.i);
+  const button=e.target.closest('button');
+  if(button&&button.dataset.i)showM(+button.dataset.i);
 });
 
 /* slideshow */
@@ -5876,48 +5882,48 @@ function togAuto(force){
 
 let navTok=0,navDir=1;
 function preloadNeighbor(){
-  const pos=mList.indexOf(ci);
+  const pos=mList.indexOf(curIndex);
   if(pos<0||mList.length<2)return;
-  const m=D[mList[(pos+navDir+mList.length)%mList.length]];
-  if(m){const im=new Image();im.decoding='async';im.src=imgSrc(m);}
+  const next=SHOTS[mList[(pos+navDir+mList.length)%mList.length]];
+  if(next){const preloadImg=new Image();preloadImg.decoding='async';preloadImg.src=imgSrc(next);}
 }
 function showM(i){
   clearTimeout(tmr);
-  const m=D[i];
-  if(!m)return;
-  ci=i;
+  const shot=SHOTS[i];
+  if(!shot)return;
+  curIndex=i;
   const pos=mList.indexOf(i);
-  $('mc').textContent=(pos>=0?(pos+1)+' / '+mList.length:(i+1)+' / '+D.length)+' \u00b7 '+m.h+(m.fd?' \u00b7 file date':'');
-  $('mfile').textContent=(m.sub?m.sub+'/':'')+maskName(m.n)+'  \u00b7  '+SRC_LABEL[SRCS[m.s]];
-  const pl=patchLine(m),pe=$('mpatch');
-  pe.hidden=!HAS_PATCHES;pe.textContent=pl||'\u00a0';pe.title=pl;pe.style.visibility=pl?'visible':'hidden';   /* the line keeps its height, so nothing jumps between screenshots */
-  const lg=m.pt&&XLOGOS[m.pt[1]],le=$('mlogo');
-  le.hidden=!HAS_XLOGOS;    /* the logo box has a fixed size, so the text next to it never moves between screenshots */
-  if(lg){if(le.getAttribute('src')!==lg)le.src=lg;le.alt=m.pt[1];le.title=m.pt[1];le.style.visibility='visible';}
-  else{le.style.visibility='hidden';le.title='';}
+  $('mc').textContent=(pos>=0?(pos+1)+' / '+mList.length:(i+1)+' / '+SHOTS.length)+' \u00b7 '+shot.h+(shot.fd?' \u00b7 file date':'');
+  $('mfile').textContent=(shot.sub?shot.sub+'/':'')+maskName(shot.n)+'  \u00b7  '+SRC_LABEL[SRCS[shot.s]];
+  const patchText=patchLine(shot),patchEl=$('mpatch');
+  patchEl.hidden=!HAS_PATCHES;patchEl.textContent=patchText||'\u00a0';patchEl.title=patchText;patchEl.style.visibility=patchText?'visible':'hidden';   /* the line keeps its height, so nothing jumps between screenshots */
+  const logoSrc=shot.pt&&XLOGOS[shot.pt[1]],logoEl=$('mlogo');
+  logoEl.hidden=!HAS_XLOGOS;    /* the logo box has a fixed size, so the text next to it never moves between screenshots */
+  if(logoSrc){if(logoEl.getAttribute('src')!==logoSrc)logoEl.src=logoSrc;logoEl.alt=shot.pt[1];logoEl.title=shot.pt[1];logoEl.style.visibility='visible';}
+  else{logoEl.style.visibility='hidden';logoEl.title='';}
   updModalFavBtn();
 
-  const tok=++navTok,p=$('mp');
-  p.classList.add('loading');
+  const tok=++navTok,stage=$('mp');
+  stage.classList.add('loading');
   const img=new Image();
-  img.alt=maskName(m.n);img.decoding='async';
-  const done=ok=>{
+  img.alt=maskName(shot.n);img.decoding='async';
+  const done=loaded=>{
     if(tok!==navTok)return;
-    p.classList.remove('loading');
-    if(ok){
-      Array.from(p.children).forEach(o=>{o.classList.remove('in');o.classList.add('out');setTimeout(()=>o.remove(),380);});
-      p.appendChild(img);
+    stage.classList.remove('loading');
+    if(loaded){
+      Array.from(stage.children).forEach(oldImg=>{oldImg.classList.remove('in');oldImg.classList.add('out');setTimeout(()=>oldImg.remove(),380);});
+      stage.appendChild(img);
       attachZoom(img);
       requestAnimationFrame(()=>requestAnimationFrame(()=>img.classList.add('in')));
     }else{
-      toast('Could not load '+maskName(m.n)+' - the file may have moved.',true);
+      toast('Could not load '+maskName(shot.n)+' - the file may have moved.',true);
     }
     scheduleAuto();
     preloadNeighbor();
   };
   img.onload=()=>done(true);
   img.onerror=()=>done(false);
-  img.src=imgSrc(m);
+  img.src=imgSrc(shot);
   buildFilmstrip();
   showOv('mod');
 }
@@ -5928,12 +5934,12 @@ function openGridM(i){
   navDir=1;
   showM(i);
 }
-function stp(d){
+function stp(step){
   if(!mList.length)mList=visIdx;
   if(!mList.length)return;
-  navDir=d;
-  const pos=mList.indexOf(ci);
-  showM(mList[(Math.max(0,pos)+d+mList.length)%mList.length]);
+  navDir=step;
+  const pos=mList.indexOf(curIndex);
+  showM(mList[(Math.max(0,pos)+step+mList.length)%mList.length]);
 }
 
 /* copy image */
@@ -5962,7 +5968,7 @@ function plainCopy(text){
   return Promise.reject(new Error('no clipboard'));
 }
 async function copyImg(){
-  const m=D[ci];
+  const m=SHOTS[curIndex];
   if(!m||copyBusy)return;
   copyBusy=true;
   const btn=$('mcopy');
@@ -6228,9 +6234,9 @@ function imResume(){
   imPanels.forEach(p=>imSchedule(p,true));
 }
 function openImmersionItem(idx){
-  if(!imInspect||idx<0||!D[idx])return;
+  if(!imInspect||idx<0||!SHOTS[idx])return;
   imPauseWall();
-  mList=imPool.length?imPool:D.map((_,x)=>x);
+  mList=imPool.length?imPool:SHOTS.map((_,x)=>x);
   if(mList.indexOf(idx)<0)mList=[idx].concat(mList);
   setFromImm(true);
   showM(idx);
@@ -6284,7 +6290,7 @@ function imFail(p){
 }
 function imRender(p,first){
   clearTimeout(p._t);
-  const m=D[p._idx];
+  const m=SHOTS[p._idx];
   if(!m)return;
   const img=new Image();
   img.className='im-media';img.alt=maskName(m.n);img.decoding='async';
