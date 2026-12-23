@@ -71,7 +71,8 @@ Version history   (bump __version__ below and add a line here for every change)
                      expansion. A / D step through the full-size viewer like the arrow keys.
                      The Favourite button no longer changes size, the Dawn tabs are centred,
                      and the Theme and Info buttons swapped places. New settings: SHOW_PATCHES,
-                     SCREENSHOT_TIMEZONE, PATCH_LIVE_TIME_UK.
+                     SCREENSHOT_TIMEZONE, PATCH_LIVE_TIME_UK. Grid cards slim their footer down as you add
+                     columns, so nothing is cut off.
 
 Choosing folders
 ----------------
@@ -2886,7 +2887,7 @@ html:not(.ff) .seg[data-mode='backup']>button.act .src-cnt{background:rgba(var(-
 .ss-card:hover{transform:translateY(-3px);border-color:var(--page-ac);box-shadow:inset 0 0 0 1px rgba(0,0,0,.55),0 14px 34px rgba(0,0,0,.55),0 0 18px rgba(var(--page-ac-rgb),.2)}
 .ss-card::before,.ss-card::after{content:"";position:absolute;width:15px;height:15px;z-index:3;pointer-events:none;opacity:0;transition:opacity .3s var(--ease),transform .3s var(--ease)}
 .ss-card::before{top:6px;left:6px;border-top:2px solid var(--page-ac2);border-left:2px solid var(--page-ac2);transform:translate(4px,4px)}
-.ss-card::after{right:6px;bottom:42px;border-bottom:2px solid var(--page-ac2);border-right:2px solid var(--page-ac2);transform:translate(-4px,-4px)}
+.ss-card::after{right:6px;bottom:var(--foot,42px);border-bottom:2px solid var(--page-ac2);border-right:2px solid var(--page-ac2);transform:translate(-4px,-4px)}
 .ss-card:hover::before,.ss-card:hover::after{opacity:.95;transform:none}
 .ss-med{position:relative;aspect-ratio:16/10;overflow:hidden;cursor:pointer;background:var(--media-bg)}
 @supports not (aspect-ratio:1/1){.ss-med{height:0;padding-top:62.5%}.ss-med img{position:absolute;top:0;left:0}}
@@ -2907,7 +2908,20 @@ html:not(.ff) .seg[data-mode='backup']>button.act .src-cnt{background:rgba(var(-
 .mfav-lbl>.on,.mfav-lbl.is-on>.off{visibility:hidden}
 .mfav-lbl.is-on>.on{visibility:visible}
 html:not(.ff) .seg>button{padding:0 28px}   /* Dawn's tabs are plain rectangles: equal padding keeps the text centred (the slanted game-style tabs need the lopsided padding) */
-.ss-subdate.fd{font-style:italic}   /* date taken from the file, not from its name */
+.ss-subdate.fd{font-style:italic}
+/* compact footers: the more columns, the smaller (and less wordy) the bar, so nothing is ever cut off */
+.ss-grid[data-dens='2'] .ss-foot{padding:4px 8px;gap:5px}
+.ss-grid[data-dens='2'] .tt{display:none}
+.ss-grid[data-dens='2'] .ss-subdate{font-size:10.5px}
+.ss-grid[data-dens='2'] .ss-patch{margin-right:0;padding:0 6px;font-size:9.5px}
+.ss-grid[data-dens='2'] .fav-btn{width:22px;height:22px}
+.ss-grid[data-dens='2'] .fav-btn::before{width:14px;height:14px}
+.ss-grid[data-dens='3'] .ss-foot{padding:3px 6px;gap:4px}
+.ss-grid[data-dens='3'] .ss-subdate{display:none}
+.ss-grid[data-dens='3'] .ss-patch{margin:0 auto 0 0;padding:0 5px;font-size:9px;letter-spacing:.02em}
+.ss-grid[data-dens='3'] .fav-btn{width:20px;height:20px;margin-left:auto}
+.ss-grid[data-dens='3'] .fav-btn::before{width:12px;height:12px}
+.ss-grid[data-dens='2'] .fav-btn::after,.ss-grid[data-dens='3'] .fav-btn::after{inset:3px}   /* date taken from the file, not from its name */
 .ss-subdate{font-size:11.5px;color:var(--mut);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
 /* heart = CSS mask, so thousands of cards need no icon markup */
@@ -4172,7 +4186,7 @@ function buildGrid(){
   for(let i=0;i<D.length;i++){
     const m=D[i];
     out[i]='<article class="ss-card" data-i="'+i+'" data-k="'+m.k+'"><div class="ss-med" role="button" tabindex="0" aria-label="Open '+esc(maskName(m.n))+'"><img loading="lazy" decoding="async" alt="" src="'+cardSrc(m)+'"></div>'
-      +'<div class="ss-foot"><span class="ss-subdate'+(m.fd?' fd" title="Date taken from the file\'s modified date':'')+'">'+esc(m.h)+'</span>'+(m.pt?'<span class="ss-patch" title="'+esc(patchLine(m))+'">'+esc(m.pt[0])+'</span>':'')+'<button type="button" class="fav-btn" aria-pressed="false" aria-label="Toggle favourite" title="Favourite"></button></div></article>';
+      +'<div class="ss-foot" title="'+esc(m.h)+'"><span class="ss-subdate'+(m.fd?' fd" title="Date taken from the file\'s modified date':'')+'">'+(i=>i<0?esc(m.h):'<span class="dd">'+esc(m.h.slice(0,i))+'</span><span class="tt">'+esc(m.h.slice(i))+'</span>')(m.h.indexOf(' \u00b7 '))+'</span>'+(m.pt?'<span class="ss-patch" title="'+esc(patchLine(m))+'">'+esc(m.pt[0])+'</span>':'')+'<button type="button" class="fav-btn" aria-pressed="false" aria-label="Toggle favourite" title="Favourite"></button></div></article>';
   }
   const g=$('grid');
   g.innerHTML=out.join('');
@@ -4401,6 +4415,9 @@ let cardFoot=null;
 function syncCardSize(){
   if(!visIdx.length)return;
   const g=$('grid'),el=CARDS[visIdx[0]];
+  {const n0=clampCols($('fsize').value),gp=parseFloat(getComputedStyle(g).columnGap)||14,w0=(g.clientWidth-(n0-1)*gp)/n0;
+   const dn=w0>=215?'1':w0>=150?'2':'3';            /* 1 full, 2 date only, 3 patch + heart only */
+   if(w0>0&&g.dataset.dens!==dn){g.dataset.dens=dn;cardFoot=null;}}
   if(cardFoot===null){
     el.style.contentVisibility='visible';           // measure the REAL card, not its skipped placeholder
     const w=el.offsetWidth,h=el.offsetHeight;
@@ -4408,6 +4425,7 @@ function syncCardSize(){
     if(!w||!h)return;
     cardFoot=h-w*0.625;
   }
+  g.style.setProperty('--foot',Math.max(20,Math.round(cardFoot-1))+'px');
   const n=clampCols($('fsize').value),gap=parseFloat(getComputedStyle(g).columnGap)||14;
   const cw=(g.clientWidth-(n-1)*gap)/n;
   g.style.setProperty('--ch',Math.round(cw*0.625+cardFoot-2)+'px');
