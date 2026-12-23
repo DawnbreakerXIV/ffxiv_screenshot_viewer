@@ -68,7 +68,9 @@ Version history   (bump __version__ below and add a line here for every change)
                      The full-size viewer also shows the expansion's logo in a fixed box.
                      Older screenshots are labelled too: 1.X "Legacy" (the original 2010-2012
                      game) and 2.0 beta testing. Search "6.x" to find every patch of an
-                     expansion. The Dawn theme's tabs are centred. New settings: SHOW_PATCHES,
+                     expansion. A / D step through the full-size viewer like the arrow keys.
+                     The Favourite button no longer changes size, the Dawn tabs are centred,
+                     and the Theme and Info buttons swapped places. New settings: SHOW_PATCHES,
                      SCREENSHOT_TIMEZONE, PATCH_LIVE_TIME_UK.
 
 Choosing folders
@@ -4158,7 +4160,7 @@ function updModalFavBtn(){
   if(!m||!fb)return;
   const on=FAV.has(m.k);
   fb.classList.toggle('fav-on',on);
-  $('mfav-lbl').textContent=on?'Favourited':'Favourite';
+  $('mfav-lbl').classList.toggle('is-on',on);
 }
 
 /* ---------- grid ---------- */
@@ -5267,15 +5269,15 @@ document.addEventListener('keydown',e=>{
   }
   if(!$('pmod').classList.contains('hid')||!$('hmod').classList.contains('hid'))return;
   if(modOpen){
-    if(k==='ArrowRight'){e.preventDefault();stp(1);}
-    else if(k==='ArrowLeft'){e.preventDefault();stp(-1);}
+    if(k==='ArrowRight'||kl==='d'){e.preventDefault();stp(1);}
+    else if(k==='ArrowLeft'||kl==='a'){e.preventDefault();stp(-1);}
     else if(kl==='r'&&rstZ){e.preventDefault();rstZ();}
     else if(kl==='f'){e.preventDefault();togFS();}
     else if(k===' '&&tag!=='button'){e.preventDefault();togAuto();}
     return;
   }
   if(imOpen&&!fromImm){
-    if(k==='ArrowRight'||kl==='n'){e.preventDefault();imShuffleAll();}
+    if(k==='ArrowRight'||kl==='d'||kl==='n'){e.preventDefault();imShuffleAll();}
     return;
   }
   if(kl==='/'&&tag!=='button'){e.preventDefault();openFilterPop();}
@@ -5556,8 +5558,8 @@ __CSS__</style></head>
     <button type='button' class='cbtn' id='ifilter' onclick='togFilterPop(event)'>__ICO_FILTER__<span>Filter &amp; Sort</span><span id='fbadge' class='fbadge hid'></span></button>
     <button type='button' class='cbtn' onclick='enterImmersion()'>__ICO_IM__<span>Immersion</span></button>
     <button type='button' class='cbtn icon-only' id='ieye' title='Privacy Blur (B)' aria-label='Privacy Blur' onclick='togBlur()'>__ICO_EYE__</button>
-    <button type='button' class='cbtn icon-only' id='iinfo' title='Info &amp; Shortcuts' aria-label='Info' onclick='togHelp(true)'>__ICO_INFO__</button>
     <button type='button' class='cbtn icon-only' id='itheme' title='Theme' aria-label='Theme' onclick='togThemePop(event)'>__ICO_THEME__</button>
+    <button type='button' class='cbtn icon-only' id='iinfo' title='Info &amp; Shortcuts' aria-label='Info' onclick='togHelp(true)'>__ICO_INFO__</button>
     <div id='tpop' class='fpop tpop hid' onclick='event.stopPropagation()'>
       <div class='tgrid'>__THEME_CHIPS__</div>
     </div>
@@ -5604,7 +5606,7 @@ __CSS__</style></head>
       <li><b>Switch sources</b> with the pill at the top to flip between your two folders.</li>
       <li><b>Change Folder</b> &rarr; paste a full path &rarr; <b>Download .py File</b>, run it, refresh. With <code>--serve</code> you get a real folder dialog and an instant <b>Apply Now</b>.</li>
       <li><b>Sub-folders</b> are included. <b>Dates</b> come from the file name (<code>ffxiv_&hellip;</code>, <code>FINAL FANTASY XIV Online_&hellip;</code> and similar); a file with no date in its name uses its modified date, shown in <i>italics</i>.</li>
-      <li><b>Shortcuts:</b> <kbd>&larr;</kbd> <kbd>&rarr;</kbd> step through the lightbox (or shuffle the immersion wall), <kbd>Space</kbd> slideshow, <kbd>F</kbd> fullscreen, <kbd>R</kbd> reset zoom, <kbd class='k-mod'>Ctrl</kbd>+<kbd>C</kbd> copy image, <kbd>/</kbd> search, <kbd>B</kbd> privacy blur, <kbd>Esc</kbd> close.</li>
+      <li><b>Shortcuts:</b> <kbd>&larr;</kbd> <kbd>&rarr;</kbd> (or <kbd>A</kbd> <kbd>D</kbd>) step through the lightbox (or shuffle the immersion wall), <kbd>Space</kbd> slideshow, <kbd>F</kbd> fullscreen, <kbd>R</kbd> reset zoom, <kbd class='k-mod'>Ctrl</kbd>+<kbd>C</kbd> copy image, <kbd>/</kbd> search, <kbd>B</kbd> privacy blur, <kbd>Esc</kbd> close.</li>
     </ol>
     <div class='guide-box'><b>Credits:</b> made by <b>__CREDIT_AUTHOR__</b> of <b>__CREDIT_SERVER__</b>, built with the help of <b>Claude</b> (Anthropic).</div>
     <p class='guide-note'><b>Privacy:</b> this page makes no network requests and never uploads anything. Your user name is hidden in on-screen paths, but the generated .html file does contain your folder paths and file names &mdash; share the .py script, not the .html.<br>Unofficial fan-made tool, not affiliated with Square Enix. FINAL FANTASY is a registered trademark of Square Enix Holdings Co., Ltd. Expansion logos &copy; SQUARE ENIX CO., LTD. All Rights Reserved.</p>
@@ -5652,7 +5654,7 @@ __CSS__</style></head>
         <button type='button' id='mzrst' class='mbtn hid' onclick='rstZ&&rstZ()'>Reset (1x)</button>
         <button type='button' id='mauto' class='mbtn' title='Slideshow (Space)' onclick='togAuto()'>__ICO_PLAY__&nbsp;<span id='mauto-lbl'>Slideshow</span></button>
         <button type='button' id='mcopy' class='mbtn' title='Copy image (Ctrl+C)' onclick='copyImg()'>Copy image</button>
-        <button type='button' id='mfav' class='mbtn' aria-label='Favourite screenshot' onclick='togM()'><span class='heart'></span><span id='mfav-lbl'>Favourite</span></button>
+        <button type='button' id='mfav' class='mbtn' aria-label='Favourite screenshot' onclick='togM()'><span class='heart'></span><span id='mfav-lbl' class='mfav-lbl'><span class='off'>Favourite</span><span class='on'>Favourited</span></span></button>
         <button type='button' class='xbtn' aria-label='Close' onclick='cls()'>__ICO_X__</button>
       </div>
     </div>
