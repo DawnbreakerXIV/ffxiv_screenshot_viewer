@@ -163,10 +163,12 @@ IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 # ==============================================================================
 
 def _clean(raw: str) -> str:
+    """Trim whitespace and stray quotes, e.g. a path pasted with its quotes still on it."""
     return (raw or "").strip().strip('"').strip("'").strip()
 
 
 def _as_path(raw: str) -> Path | None:
+    """Turn text typed or pasted by the user into a Path (a leading ~ means the home folder); None if it is empty."""
     raw = _clean(raw)
     if not raw:
         return None
@@ -177,6 +179,7 @@ def _as_path(raw: str) -> Path | None:
 
 
 def _is_dir(p: Path | None) -> bool:
+    """True if the path exists and is a folder; never raises (unreadable drives count as False)."""
     if p is None:
         return False
     try:
@@ -186,6 +189,7 @@ def _is_dir(p: Path | None) -> bool:
 
 
 def _resolve(p: Path) -> Path:
+    """Absolute version of a path; falls back to the path as given if it cannot be resolved."""
     try:
         return p.resolve()
     except (OSError, RuntimeError):
@@ -262,7 +266,7 @@ def _windows_known_folder(guid: str) -> Path | None:
         result = Path(buf.value)
         ctypes.windll.ole32.CoTaskMemFree(buf)
         return result
-    except Exception:
+    except Exception:  # any Windows API failure just means "folder not found this way"
         return None
 
 
@@ -307,6 +311,7 @@ def _user_base_dirs() -> list[Path]:
 
 
 def _local_candidates() -> list[Path]:
+    """Every place FFXIV screenshots usually live: Documents/My Games, any folder named like the game, plus XIVLauncher, Steam Proton and macOS Wine locations."""
     out: list[Path] = []
 
     def add(p: Path) -> None:
@@ -347,6 +352,7 @@ def _local_candidates() -> list[Path]:
 
 
 def auto_detect_local() -> Path | None:
+    """Pick the screenshot folder: the candidate holding the most FFXIV-named files, or else the first one that exists."""
     best: Path | None = None
     best_n = 0
     first_existing: Path | None = None
@@ -366,13 +372,14 @@ _HINT = re.compile(r"ffxiv|final\s*fantasy|\bxiv\b|screenshot|backup|archive|eor
 
 
 def _external_roots() -> list[Path]:
+    """Top-level folders of external or secondary drives (Windows drive letters, /Volumes, /media, /mnt), skipping the system drive; used to find a backup folder."""
     roots: list[Path] = []
     if os.name == "nt":
         system = (os.environ.get("SystemDrive") or "C:").upper()[:2]
         try:
             import ctypes
             drive_type = ctypes.windll.kernel32.GetDriveTypeW
-        except Exception:
+        except Exception:  # Windows drive API unavailable: treat every drive as fixed
             drive_type = None
         for letter in "CDEFGHIJKLMNOPQRSTUVWXYZ":
             drv = f"{letter}:"
@@ -432,6 +439,7 @@ def auto_detect_backup(primary: Path | None) -> Path | None:
 
 
 def resolve_screenshot_dir(cli: str | None, notes: list[str]) -> Path | None:
+    """Choose the main folder: command line first, then the SCREENSHOT_DIR setting, then auto-detect. Explains each fallback in `notes`."""
     for label, raw in (("Command-line folder", cli), ("SCREENSHOT_DIR", SCREENSHOT_DIR)):
         p = _as_path(raw or "")
         if p is None:
@@ -451,6 +459,7 @@ def resolve_screenshot_dir(cli: str | None, notes: list[str]) -> Path | None:
 
 
 def resolve_backup_dir(primary: Path | None, cli: str | None, notes: list[str]) -> Path | None:
+    """Choose the optional backup folder: command line, then BACKUP_SCREENSHOT_DIR, then a look through external drives. Never returns the main folder."""
     for label, raw in (("Command-line backup folder", cli), ("BACKUP_SCREENSHOT_DIR", BACKUP_SCREENSHOT_DIR)):
         p = _as_path(raw or "")
         if p is None:
@@ -475,10 +484,12 @@ def _unversioned(stem: str) -> str:
 
 
 def output_name() -> str:
+    """File name of the generated page; it carries the version so old pages are not overwritten by a newer script."""
     return f"ffxiv_screenshots_v{__version__}.html"
 
 
 def resolve_output_path() -> Path:
+    """Where the generated page should go: OUTPUT_HTML if set, otherwise next to this script."""
     name = output_name()
     p = _as_path(OUTPUT_HTML)
     if p is not None:
@@ -491,6 +502,1841 @@ def resolve_output_path() -> Path:
 # Patch timeline  (release dates are GMT; each row: patch, date, expansion, patch name, early access?)
 # To add a new patch, append one row at the end. Sub-patches use the name of their main patch.
 # ==============================================================================
+
+
+def _hhmm_ms(text: str, default: int) -> int:
+    """Parse "HH:MM" into milliseconds since midnight, or return `default` if it is not a valid time."""
+    m = re.match(r"^\s*(\d{1,2}):(\d{2})\s*$", text or "")
+    if m and int(m.group(1)) < 24 and int(m.group(2)) < 60:
+        return (int(m.group(1)) * 60 + int(m.group(2))) * 60_000
+    return default
+
+
+def _is_uk_summer_time(year: int, month: int, day: int) -> bool:
+    """British Summer Time: from the last Sunday of March to the last Sunday of October (clocks change at 01:00 GMT)."""
+    def last_sunday(m: int) -> date:
+        last = date(year, m, 31)
+        return last - timedelta(days=(last.weekday() + 1) % 7)
+    return last_sunday(3) <= date(year, month, day) < last_sunday(10)
+
+
+def _tz_setting():
+    """SCREENSHOT_TIMEZONE -> ('system', None) | ('fixed', offset_ms) | ('zone', ZoneInfo)."""
+    raw = (SCREENSHOT_TIMEZONE or "").strip()
+    if not raw or raw.lower() in ("local", "system", "auto"):
+        return "system", None
+    if raw.upper() in ("UTC", "GMT", "Z"):
+        return "fixed", 0
+    m = re.match(r"^(?:UTC|GMT)?\s*([+-])(\d{1,2})(?::?(\d{2}))?$", raw, re.IGNORECASE)
+    if m:
+        off = (int(m.group(2)) * 60 + int(m.group(3) or 0)) * 60_000
+        return "fixed", (off if m.group(1) == "+" else -off)
+    try:
+        from zoneinfo import ZoneInfo  # Python 3.9+
+        return "zone", ZoneInfo(raw)
+    except Exception:  # unknown name, or zoneinfo is missing (Python before 3.9)
+        print(f"  ! Unknown SCREENSHOT_TIMEZONE {raw!r}; using this computer's timezone instead.")
+        return "system", None
+
+
+class _PatchLocator:
+    """Finds the patch that was live for a screenshot time. Screenshot times are pseudo-UTC wall-clock
+    values (see _mk_ts), so they are first turned into real GMT, then compared with the release times."""
+
+    def __init__(self) -> None:
+        self.mode, self.tz = _tz_setting()
+        uk_ms = _hhmm_ms(PATCH_LIVE_TIME_UK, 10 * 3_600_000)
+        self.live = []
+        for _patch, day, _exp, _name, _early in PATCH_TABLE:
+            y, mo, d = (int(x) for x in day.split("-"))
+            summer = 3_600_000 if _is_uk_summer_time(y, mo, d) else 0   # UK clock is one hour ahead of GMT
+            self.live.append(_mk_ts(y, mo, d, 0, 0, 0) + uk_ms - summer)
+        self._off: dict[int, int] = {}      # offset (ms) from wall clock to GMT, cached per hour
+
+    def _offset(self, ts: int) -> int:
+        if self.mode == "fixed":
+            return -self.tz
+        hour = ts // 3_600_000
+        off = self._off.get(hour)
+        if off is None:
+            try:
+                naive = datetime.fromtimestamp(hour * 3600, timezone.utc).replace(tzinfo=None)
+                aware = naive.replace(tzinfo=self.tz) if self.mode == "zone" else naive.astimezone()
+                off = int(aware.timestamp()) * 1000 - hour * 3_600_000
+            except (OverflowError, OSError, ValueError):
+                off = 0
+            self._off[hour] = off
+        return off
+
+    def index(self, ts: int) -> int:
+        """Row in PATCH_TABLE, or -1 (no timestamp, or before A Realm Reborn early access)."""
+        if not ts:
+            return -1
+        utc = ts + self._offset(ts)
+        i = bisect.bisect_right(self.live, utc) - 1
+        return i
+
+
+def patch_rows_for_js() -> list:
+    """The patch timeline in the shape the page's JavaScript expects: [patch, expansion, name, release date]."""
+    return [[p, exp, name, d] for p, d, exp, name, _ea in PATCH_TABLE]
+
+
+# ==============================================================================
+# Expansion logos  (shown next to the patch name in the full-size viewer)
+# Official FINAL FANTASY XIV expansion logos, (c) SQUARE ENIX CO., LTD. All Rights Reserved.
+# Embedded here as small WebP images so the viewer stays one offline file. Unofficial fan use.
+# ==============================================================================
+
+
+def logos_for_js(used: set) -> dict:
+    """Expansion name -> data: URI, only for the expansions that actually appear in your screenshots."""
+    return {n: "data:image/webp;base64," + b for n, b in _LOGOS_B64.items() if n in used}
+
+
+# ==============================================================================
+# Scanning
+# ==============================================================================
+
+def _mk_ts(year: int, month: int, day: int, hour: int, minute: int, second: int, ms: int = 0) -> int:
+    """Wall-clock fields -> pseudo-UTC epoch ms (0 when invalid). The clock values are kept as written,
+    so the viewer shows what the file name says whatever your timezone is."""
+    if not (2000 <= year <= 2100):
+        return 0
+    try:
+        dt = datetime(year, month, day, hour, minute, second, 0, tzinfo=timezone.utc)
+        return int(dt.timestamp()) * 1000 + ms
+    except (ValueError, OverflowError, OSError):
+        return 0
+
+
+def classify_name(filename: str):
+    """-> (kind, data).  kind: 'skip' (not an image) | 'ffxiv' (strong, data=ts) | 'exact' (data=ts)
+    | 'dmy' (data=(a,b,year,H,M,S), day/month order unknown yet) | 'none'."""
+    stem, ext = os.path.splitext(filename)
+    if ext.lower() not in IMAGE_EXTS:
+        return "skip", None
+    m = _STEM_FFXIV.match(stem)
+    if m:
+        d, mo, y, h, mi, sec, ms = (int(x) for x in m.groups())
+        ts = _mk_ts(y, mo, d, h, mi, sec, ms)
+        return ("ffxiv", ts) if ts else ("none", None)
+    m = _STEM_MAC.match(stem)
+    if m:
+        y, mo, d, h, mi, sec = (int(x) for x in m.groups())
+        ts = _mk_ts(y, mo, d, h, mi, sec)
+        return ("ffxiv", ts) if ts else ("none", None)
+    m = _STEM_ISO.match(stem)
+    if m:
+        y, mo, d, h, mi, sec = (int(x) for x in m.groups())
+        ts = _mk_ts(y, mo, d, h, mi, sec)
+        return ("exact", ts) if ts else ("none", None)
+    m = _STEM_DMY.match(stem)
+    if m:
+        a, b, y, h, mi, sec = (int(x) for x in m.groups())
+        if _mk_ts(y, b, a, h, mi, sec) or _mk_ts(y, a, b, h, mi, sec):  # valid in at least one reading
+            return "dmy", (a, b, y, h, mi, sec)
+    return "none", None
+
+
+def parse_ffxiv_timestamp(filename: str) -> int:
+    """Timestamp (ms) for a FFXIV-style file name, 0 otherwise. Kept for compatibility."""
+    kind, data = classify_name(filename)
+    return data if kind == "ffxiv" else 0
+
+
+def _decide_day_first(cands: list) -> bool:
+    """Is 'NN_NN_YYYY' day-first (True) or month-first (False) in this folder?
+    Evidence: a value above 12 settles it (strong), file dates break the rest (weak); default day-first."""
+    dmy = mdy = 0
+    for (a, b, y, _h, _mi, _s), mtime in cands:
+        if a > 12 and b <= 12:
+            dmy += 3
+        elif b > 12 and a <= 12:
+            mdy += 3
+        elif a != b and mtime:
+            try:
+                taken = datetime.fromtimestamp(mtime).date()
+                for is_dmy, (mo, d) in ((True, (b, a)), (False, (a, b))):
+                    try:
+                        if abs((date(y, mo, d) - taken).days) <= 1:
+                            if is_dmy:
+                                dmy += 1
+                            else:
+                                mdy += 1
+                    except ValueError:
+                        pass
+            except (OverflowError, OSError, ValueError):
+                pass
+    return mdy <= dmy
+
+
+def _ts_from_mtime(mtime: float) -> int:
+    """Timestamp from a file's modified time, on the same wall-clock convention as dates parsed from file names."""
+    try:
+        dt = datetime.fromtimestamp(mtime)  # local wall clock, same convention as file-name dates
+        return _mk_ts(dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second)
+    except (OverflowError, OSError, ValueError):
+        return 0
+
+
+def _md5_hex(text: str) -> str:
+    """MD5 hex digest of a text, used only to make stable short keys (not for security)."""
+    data = text.encode("utf-8")
+    try:
+        return hashlib.md5(data, usedforsecurity=False).hexdigest()
+    except TypeError:  # very old Pythons
+        return hashlib.md5(data).hexdigest()
+
+
+_SKIP_DIR_NAMES = {"thumbs", "__macosx", "system volume information", "node_modules"}
+# macOS "packages" look like folders but hold app/library internals (a Photos library would flood the viewer)
+_SKIP_DIR_SUFFIXES = (".photoslibrary", ".aplibrary", ".migratedphotolibrary", ".imovielibrary", ".app", ".bundle", ".framework", ".lrdata")
+MAX_DEPTH = 8
+MAX_FILES = 300_000
+
+
+def scan_screenshots(folder: Path | None, source_tag: str, exclude=()) -> list[dict]:
+    """Fast scan (sub-folders included). Each item: key, name, rel ('/' path inside the folder), ts (ms),
+    ftime (date came from the file's modified time), full (Path). `exclude`: folders to ignore (our previews)."""
+    if folder is None or not _is_dir(folder):
+        return []
+    base = _resolve(folder)
+    base_s = str(base)
+    ex_paths = {os.path.normcase(str(_resolve(Path(p)))) for p in exclude}
+    ex_names = {Path(p).name.lower() for p in exclude}
+
+    raw: list[tuple] = []
+    stack = [(base_s, "", 0)]
+    while stack and len(raw) < MAX_FILES:
+        dpath, rel_prefix, depth = stack.pop()
+        try:
+            it = os.scandir(dpath)
+        except OSError as exc:
+            if depth == 0:
+                print(f"  ! Could not read {base}: {exc}")
+            continue
+        with it:
+            for e in it:
+                name = e.name
+                try:
+                    is_dir = e.is_dir(follow_symlinks=False)  # never follow links: no loops
+                except OSError:
+                    continue
+                if is_dir:
+                    low = name.lower()
+                    if (SCAN_SUBFOLDERS and depth < MAX_DEPTH and not low.startswith((".", "@", "$"))
+                            and low not in _SKIP_DIR_NAMES and not low.endswith(_SKIP_DIR_SUFFIXES) and low not in ex_names
+                            and os.path.normcase(e.path) not in ex_paths):
+                        stack.append((e.path, rel_prefix + name + "/", depth + 1))
+                    continue
+                if name.startswith("._"):
+                    continue
+                kind, data = classify_name(name)
+                if kind == "skip":
+                    continue
+                try:
+                    if not e.is_file():
+                        continue
+                    mtime = e.stat().st_mtime if kind in ("none", "dmy") else 0.0
+                except OSError:
+                    continue
+                raw.append((name, rel_prefix, kind, data, mtime))
+
+    day_first = _decide_day_first([(d, m) for _n, _r, k, d, m in raw if k == "dmy"])
+    items: list[dict] = []
+    for name, rel_prefix, kind, data, mtime in raw:
+        ts = 0
+        if kind in ("ffxiv", "exact"):
+            ts = data
+        elif kind == "dmy":
+            a, b, y, h, mi, sec = data
+            first, second = ((a, b) if day_first else (b, a))          # (day, month)
+            ts = _mk_ts(y, second, first, h, mi, sec) or _mk_ts(y, first, second, h, mi, sec)
+        ftime = False
+        if not ts and mtime:
+            ts = _ts_from_mtime(mtime)
+            ftime = bool(ts)
+        rel = rel_prefix + name
+        full = Path(os.path.join(base_s, *rel.split("/")))
+        # NOTE: the key formula is unchanged from earlier versions so that
+        # favourites you already saved in your browser keep working.
+        items.append({
+            "key": "ss_" + _md5_hex(f"{source_tag}:{full}")[:12],
+            "name": name,
+            "rel": rel,
+            "ts": ts,
+            "ftime": ftime,
+            "full": full,
+        })
+    items.sort(key=lambda x: (-x["ts"], x["rel"]))
+    return items
+
+
+def folder_uri_prefix(folder: Path | None) -> str:
+    """file:// address of a folder, with a trailing slash, so the page can build image links from relative paths."""
+    if folder is None:
+        return ""
+    uri = _resolve(folder).as_uri()
+    return uri if uri.endswith("/") else uri + "/"
+
+
+def day_count(items: list[dict]) -> int:
+    """Number of distinct calendar days that have at least one screenshot."""
+    days = set()
+    for it in items:
+        if it["ts"]:
+            days.add(it["ts"] // 86_400_000)
+    return len(days)
+
+
+# ==============================================================================
+# Self-source (used by "Download .py File") + config rewriting
+# ==============================================================================
+
+def _script_path() -> Path | None:
+    """Path of this script, or None when it is running without a file (for example pasted into a console)."""
+    try:
+        return Path(__file__).resolve()
+    except NameError:
+        return None
+
+
+def get_script_source() -> str:
+    """This script's own source text, embedded in the page so "Download .py File" works offline."""
+    p = _script_path()
+    if p is None:
+        return ""
+    try:
+        return p.read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        return ""
+
+
+def _py_literal(val: str) -> str:
+    """Render a value as a Python string literal for writing a setting back into the script."""
+    # A JSON string is also a valid Python string literal (and JS builds it the same way).
+    return json.dumps((val or "").strip(), ensure_ascii=False)
+
+
+_RE_LOCAL = re.compile(r"^SCREENSHOT_DIR\s*=\s*[rRuU]?[\"'].*$", re.MULTILINE)
+_RE_BACKUP = re.compile(r"^BACKUP_SCREENSHOT_DIR\s*=\s*[rRuU]?[\"'].*$", re.MULTILINE)
+
+
+def apply_dir_placeholders(source: str, local_dir: str, backup_dir: str) -> tuple[str, bool]:
+    """Return (new_source, ok). ok is False when a requested config line was not found."""
+    out, ok = source, True
+    if local_dir.strip():
+        rep = f"SCREENSHOT_DIR = {_py_literal(local_dir)}"
+        out, n = _RE_LOCAL.subn(lambda _m: rep, out, count=1)
+        ok = ok and n == 1
+    if backup_dir.strip():
+        rep = f"BACKUP_SCREENSHOT_DIR = {_py_literal(backup_dir)}"
+        out, n = _RE_BACKUP.subn(lambda _m: rep, out, count=1)
+        ok = ok and n == 1
+    return out, ok
+
+
+# ==============================================================================
+# Native folder dialog (must run on the MAIN thread)
+# ==============================================================================
+
+def open_native_folder_dialog(initial_dir: str = "") -> tuple[str, str]:
+    """Return (folder, error). Cancelling returns ("", "") - it never opens a second dialog."""
+    start = initial_dir if (initial_dir and _is_dir(Path(initial_dir))) else os.path.expanduser("~")
+
+    if sys.platform == "darwin":
+        # Native Finder dialog through AppleScript: no tkinter needed (Apple's bundled Tk can crash on new macOS).
+        import subprocess
+
+        esc = start.replace("\\", "\\\\").replace('"', '\\"')
+        lines = [
+            'tell application "System Events"',
+            "activate",
+            f'set f to choose folder with prompt "Select FFXIV screenshot folder" default location (POSIX file "{esc}" as alias)',
+            "return POSIX path of f",
+            "end tell",
+        ]
+        cmd = ["osascript"]
+        for ln in lines:
+            cmd += ["-e", ln]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+        except Exception as exc:
+            return "", f"No folder dialog available ({exc}). Type the path instead."
+        out = proc.stdout.strip()
+        if proc.returncode == 0 and out:
+            return (out.rstrip("/") or "/"), ""
+        if "-128" in proc.stderr or "canceled" in proc.stderr.lower():  # user pressed Cancel
+            return "", ""
+        return "", "The macOS folder dialog could not open. Type the path instead."
+
+    tk_error = ""
+    try:
+        import tkinter as tk
+        from tkinter import filedialog
+
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            root.attributes("-topmost", True)
+            root.update()
+            root.lift()
+            root.focus_force()
+        except Exception:  # window-focus tricks are cosmetic; the dialog works without them
+            pass
+        try:
+            chosen = filedialog.askdirectory(parent=root, initialdir=start, title="Select FFXIV screenshot folder")
+        finally:
+            root.destroy()
+        return (os.path.normpath(chosen), "") if chosen else ("", "")
+    except Exception as exc:  # tkinter missing / no display -> try the OS fallback below
+        tk_error = str(exc)
+
+    if os.name == "nt":
+        import subprocess
+
+        init_esc = str(start).replace("'", "''")
+        ps = (
+            "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;"
+            "Add-Type -AssemblyName System.Windows.Forms;"
+            "$o=New-Object System.Windows.Forms.Form;$o.TopMost=$true;$o.ShowInTaskbar=$false;"
+            "$d=New-Object System.Windows.Forms.FolderBrowserDialog;"
+            "$d.Description='Select FFXIV screenshot folder';$d.ShowNewFolderButton=$false;"
+            f"$d.SelectedPath='{init_esc}';"
+            "if($d.ShowDialog($o) -eq [System.Windows.Forms.DialogResult]::OK){[Console]::Write($d.SelectedPath)}"
+        )
+        try:
+            proc = subprocess.run(
+                ["powershell", "-NoProfile", "-STA", "-Command", ps],
+                capture_output=True, text=True, encoding="utf-8", timeout=180,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            return (os.path.normpath(proc.stdout.strip()), "") if proc.stdout.strip() else ("", "")
+        except Exception as exc:
+            return "", f"No folder dialog available ({exc}). Type the path instead."
+
+    if sys.platform.startswith("linux"):
+        import subprocess
+
+        for cmd in (["zenity", "--file-selection", "--directory", "--title=Select FFXIV screenshot folder", f"--filename={start}/"],
+                    ["kdialog", "--getexistingdirectory", start]):
+            if shutil.which(cmd[0]):
+                try:
+                    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+                    return (os.path.normpath(proc.stdout.strip()), "") if proc.stdout.strip() else ("", "")
+                except Exception:  # this dialog program failed: try the next one
+                    continue
+
+    return "", f"No folder dialog available ({tk_error or 'tkinter missing'}). Type the path instead."
+
+
+# ==============================================================================
+# CSS  (FFXIV-style UI: dark glass windows, parchment text, bevelled gold frames)
+# ==============================================================================
+
+
+# ==============================================================================
+# THEMES  - "Dawn" is the original look; the other eight imitate the game's own UI themes
+# (Dark, Light, Classic FF, Clear Blue / White / Green / Grey / Pink). Everything is drawn with
+# CSS only: no images, no network. Each theme is just a set of CSS variables (see CSS_BASE).
+# To tweak a colour, edit the value here and re-run the script.
+# ==============================================================================
+
+_TAB_H = 36   # every tab / button row is 36px tall in every theme
+
+
+def _px(v: float) -> str:
+    """Format a number as a CSS pixel length, dropping needless decimals."""
+    return f"{v:g}px"
+
+
+def _x(side: str, off: float) -> str:
+    """CSS x-coordinate measured from the left or right edge of a theme tab shape (side "L" or "R")."""
+    if side == "L":
+        return _px(off) if off else "0"
+    return f"calc(100% - {_px(off)})" if off else "100%"
+
+
+def _y(v: float) -> str:
+    """CSS y-coordinate on a theme tab shape, snapping the bottom edge to 100% so rounding never leaves a gap."""
+    if v <= 0:
+        return "0"
+    if v >= _TAB_H - 4:                       # bottom edge: stay glued to the bottom whatever the rounding
+        return "100%" if v >= _TAB_H else f"calc(100% - {_px(_TAB_H - v)})"
+    return _px(v)
+
+
+def _poly(pts) -> str:
+    """CSS clip-path polygon() built from (side, x, y) points."""
+    return "polygon(" + ",".join(f"{_x(s, x)} {_y(y)}" for s, x, y in pts) + ")"
+
+
+# The game's tab outline, measured from the reference screenshots: a slanted hexagon. The left tip sits low
+# (~68% down), the right tip high (~26% down), and the top-left corner is cut much deeper than the bottom-left.
+_TAB_OUT = [("L", 19, 0), ("R", 9, 0), ("R", 0, 9), ("R", 16, _TAB_H), ("L", 11, _TAB_H), ("L", 0, 25)]
+_TAB_IN = [("L", 20.5, 1.5), ("R", 9.8, 1.5), ("R", 1.6, 9.4), ("R", 16.6, _TAB_H - 1.5), ("L", 11.8, _TAB_H - 1.5), ("L", 1.7, 25)]
+_TAB_OUT_PX = [("L", 19, 0), ("R", 9, 0), ("R", 0, 9), ("R", 16, _TAB_H), ("L", 11, _TAB_H), ("L", 0, 25)]
+_TAB_IN_PX = [("L", 22, 3), ("R", 12, 3), ("R", 3, 10), ("R", 19, _TAB_H - 3), ("L", 14, _TAB_H - 3), ("L", 3, 25)]
+
+
+def _stairs(pts, step: int = 3):
+    """Turn every diagonal edge of the outline into a pixel staircase (Classic FF)."""
+    out = []
+    n = len(pts)
+    for i in range(n):
+        s0, x0, y0 = pts[i]
+        s1, x1, y1 = pts[(i + 1) % n]
+        out.append((s0, x0, y0))
+        if s0 == s1 and x0 != x1 and y0 != y1:
+            k = max(1, round(abs(y1 - y0) / step))
+            y_prev = y0
+            for j in range(1, k + 1):
+                xj = round(x0 + (x1 - x0) * j / k)
+                yj = round(y0 + (y1 - y0) * j / k)
+                out.append((s0, xj, y_prev))          # across ...
+                if j < k:
+                    out.append((s0, xj, yj))          # ... then down
+                y_prev = yj
+    return out
+
+
+_TAB = _poly(_TAB_OUT)
+_TAB_INNER = _poly(_TAB_IN)
+_TAB_PX = _poly(_stairs(_TAB_OUT_PX))
+_TAB_PX_INNER = _poly(_stairs(_TAB_IN_PX))
+_RECT = "polygon(0 0,100% 0,100% 100%,0 100%)"
+_RECT_IN = "polygon(1px 1px,calc(100% - 1px) 1px,calc(100% - 1px) calc(100% - 1px),1px calc(100% - 1px))"
+
+
+def _uri(svg: str) -> str:
+    """Wrap SVG markup in a CSS url("data:image/svg+xml,...") value."""
+    return 'url("data:image/svg+xml,' + urllib.parse.quote(svg, safe="/:=' ,.()-;") + '")'
+
+
+def _gem(face_top: str, face_bot: str, rim: str, shine: str, glow: str, glow_op: str) -> str:
+    """The tab gem: a short fat capsule tilted like a backslash, amber rim + soft glow when lit."""
+    return _uri(
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18'><defs>"
+        f"<linearGradient id='g' x1='0' y1='0' x2='0' y2='1'><stop offset='0' stop-color='{face_top}'/><stop offset='1' stop-color='{face_bot}'/></linearGradient>"
+        "<filter id='b' x='-60%' y='-60%' width='220%' height='220%'><feGaussianBlur stdDeviation='1.15'/></filter></defs>"
+        "<g transform='rotate(42 9 9)'>"
+        f"<rect x='1.2' y='3.6' width='15.6' height='10.8' rx='5.4' fill='{glow}' opacity='{glow_op}' filter='url(#b)'/>"
+        f"<rect x='2.8' y='5' width='12.4' height='8' rx='4' fill='url(#g)' stroke='{rim}' stroke-width='1'/>"
+        f"<rect x='4.6' y='6.1' width='6.4' height='1.8' rx='.9' fill='{shine}' opacity='.75'/>"
+        "</g></svg>"
+    )
+
+
+def _pix_gem(a: str, b: str, edge: str) -> str:
+    """Classic FF gem: a little pixel staircase tilted like a backslash."""
+    return _uri(
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18' shape-rendering='crispEdges'>"
+        f"<rect x='2' y='5' width='9' height='6' fill='{edge}'/><rect x='6' y='9' width='9' height='6' fill='{edge}'/>"
+        f"<rect x='3' y='6' width='7' height='4' fill='{a}'/><rect x='7' y='10' width='7' height='4' fill='{b}'/>"
+        "</svg>"
+    )
+
+
+GEM_ON = _gem("#fff7a6", "#ffb81c", "#a35f06", "#fffde0", "#ff9a14", ".95")
+GEM_OFF = _gem("#a9a9a9", "#656565", "#262626", "#e2e2e2", "#000000", ".28")
+GEM_ON_PX = _pix_gem("#c4c4d8", "#ffffff", "#00002e")
+GEM_OFF_PX = _pix_gem("#1a1a80", "#2c2cb0", "#00002e")
+
+
+# ---------------------------------------------------------------------------------------------------------
+# Classic FF pixel art. Every sprite below is drawn cell by cell (1 cell = 3 screen pixels) and encoded as a
+# tiny PNG with the standard library: no image generator, no smoothing. They are used as 9-slice border images
+# and shown with image-rendering:pixelated, so the edges are as hard as the game's own windows.
+# ---------------------------------------------------------------------------------------------------------
+import base64
+import struct
+import zlib
+
+_PX = 3   # screen pixels per art cell
+
+
+def _rgba(h: str):
+    """Convert a #rrggbb colour into an (r, g, b, 255) tuple."""
+    return (int(h[1:3], 16), int(h[3:5], 16), int(h[5:7], 16), 255)
+
+
+def _png_uri(rows, pal) -> str:
+    """Build a tiny pixel-art PNG from rows of palette indices and return it as a CSS data: URL (no image files needed)."""
+    h, w = len(rows), len(rows[0])
+    raw = b"".join(b"\x00" + b"".join(bytes(pal[c]) for c in r) for r in rows)
+
+    def chunk(t: bytes, d: bytes) -> bytes:
+        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+
+    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+           + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
+    return 'url("data:image/png;base64,' + base64.b64encode(png).decode() + '")'
+
+
+def _px_frame(rings=("#000000", "#868385", "#ffffff", "#868385", "#000000"), radius=5) -> str:
+    """Window frame (black / grey / white / grey / black) with the game's stair-stepped corners. 9-slice, 5 cells."""
+    n = 2 * len(rings) + 1
+    pal = {".": (0, 0, 0, 0), **{str(i): _rgba(c) for i, c in enumerate(rings)}}
+
+    def inside(x, y, k):
+        x0 = y0 = k
+        x1 = y1 = n - k
+        rr = max(radius - k, 0)
+        cx, cy = x + .5, y + .5
+        if cx < x0 or cx > x1 or cy < y0 or cy > y1:
+            return False
+        if rr:
+            for ox, oy in ((x0 + rr, y0 + rr), (x1 - rr, y0 + rr), (x0 + rr, y1 - rr), (x1 - rr, y1 - rr)):
+                in_x = cx < ox if ox == x0 + rr else cx > ox
+                in_y = cy < oy if oy == y0 + rr else cy > oy
+                if in_x and in_y and (cx - ox) ** 2 + (cy - oy) ** 2 > rr * rr:
+                    return False
+        return True
+
+    rows = []
+    for y in range(n):
+        row = ""
+        for x in range(n):
+            ch = "."
+            for k in range(len(rings)):
+                if inside(x, y, k) and not inside(x, y, k + 1):
+                    ch = str(k)
+                    break
+            row += ch
+        rows.append(row)
+    return _png_uri(rows, pal)
+
+
+def _px_button(body: str, hi: str, lo: str, edge: str = "#000000") -> str:
+    """Button: flat body, one highlight row on top, one darker row at the bottom, black outline, notched corners."""
+    pal = {".": (0, 0, 0, 0), "K": _rgba(edge), "h": _rgba(hi), "b": _rgba(body), "l": _rgba(lo)}
+    rows = [".KKK.",
+            "KhhhK",
+            "KbbbK",
+            "KlllK",
+            ".KKK."]
+    return _png_uri(rows, pal)
+
+
+def _in_poly(px, py, pts) -> bool:
+    """Point-in-polygon test (ray casting); used to draw the pixel-art theme frames."""
+    inside = False
+    j = len(pts) - 1
+    for i in range(len(pts)):
+        xi, yi = pts[i]
+        xj, yj = pts[j]
+        if (yi > py) != (yj > py) and px < (xj - xi) * (py - yi) / (yj - yi) + xi:
+            inside = not inside
+        j = i
+    return inside
+
+
+def _px_tab(stripe: str, upper: str, lower: str, gem_a: str, gem_b: str) -> str:
+    """Tab sprite: 14 x 12 cells. Left cap 7 cells, right cap 6 cells, one stretchable column between.
+    The outline follows the game's slanted tab; a lighter step runs inside the left diagonal."""
+    w, h = 14, 12
+    poly = [(6, 0), (11, 0), (14, 3), (9, 12), (4, 12), (0, 8)]
+    inside = [[_in_poly(x + .5, y + .5, poly) for x in range(w)] for y in range(h)]
+
+    def solid(x, y):
+        return 0 <= x < w and 0 <= y < h and inside[y][x]
+
+    pal = {".": (0, 0, 0, 0), "K": _rgba("#000000"), "S": _rgba(stripe), "A": _rgba(upper), "B": _rgba(lower),
+           "g": _rgba(gem_a), "w": _rgba(gem_b)}
+    g = [["." for _ in range(w)] for _ in range(h)]
+    for y in range(h):
+        for x in range(w):
+            if not inside[y][x]:
+                continue
+            edge = not (solid(x - 1, y) and solid(x + 1, y) and solid(x, y - 1) and solid(x, y + 1))
+            if edge or y >= h - 1:
+                g[y][x] = "K"
+            elif y == 1:
+                g[y][x] = "S"
+            elif solid(x - 1, y) and g[y][x - 1] == "K" and y <= 8 and x < 7:
+                g[y][x] = "S"                      # the lighter step inside the left diagonal
+            elif y < 6:
+                g[y][x] = "A"
+            else:
+                g[y][x] = "B"
+    gem = ["KKK..",
+           "KggK.",
+           ".KwwK",
+           "..KKK"]
+    for dy, line in enumerate(gem):
+        for dx, c in enumerate(line):
+            if c != ".":
+                g[6 + dy][2 + dx] = c
+    return _png_uri(["".join(r) for r in g], pal)
+
+
+PX_FRAME = _px_frame()
+PX_FRAME_SMALL = _px_frame(("#000000", "#ffffff", "#000000"), 1)
+PX_BTN = _px_button("#6482ff", "#e6ebff", "#4a5fe0")
+PX_BTN_HOVER = _px_button("#8097ff", "#ffffff", "#5c72ee")
+PX_BTN_SEL = _px_button("#e6ebff", "#ffffff", "#a9b6f0")
+PX_TAB_ON = _px_tab("#3a30dc", "#1a1093", "#0b0565", "#c2c2c8", "#ffffff")
+PX_TAB_OFF = _px_tab("#6f66f4", "#3a30dc", "#2d23c6", "#1a1093", "#2d23c6")
+
+CLASSIC_CSS = """
+/* ---- Classic FF: hard pixels only (sprites above, flat fills, no blur, no radius) ---- */
+html[data-theme='classic'] *:not(.cbtn.icon-only):not(.fbadge):not(.crystal-mark):not(.crystal-mark *):not(.tf-sp):not(.tf-ring){border-radius:0}
+html[data-theme='classic'] .atlas-head,html[data-theme='classic'] .cmd-bar,html[data-theme='classic'] .min,
+html[data-theme='classic'] .fpop,html[data-theme='classic'] .dp-pop,html[data-theme='classic'] #im-menu,
+html[data-theme='classic'] #toast,html[data-theme='classic'] #shield-pill{
+  border-image:@FRAME@ 5 / 15px / 9px stretch;image-rendering:pixelated;
+}
+html[data-theme='classic'] .seg>button::before,html[data-theme='classic'] .seg .ind::before{
+  clip-path:none;background:none;border:solid transparent;border-width:0 18px 0 21px;image-rendering:pixelated;
+}
+html[data-theme='classic'] .seg>button::before{border-image:@TAB_OFF@ 0 6 0 7 fill / 0 18px 0 21px stretch}
+html[data-theme='classic'] .seg .ind::before{border-image:@TAB_ON@ 0 6 0 7 fill / 0 18px 0 21px stretch}
+html[data-theme='classic'] .seg>button::after,html[data-theme='classic'] .seg .ind::after{display:none}
+html[data-theme='classic'] .seg>button:hover::before{filter:brightness(1.18)}
+html[data-theme='classic'] .seg>button{text-shadow:1px 1px 0 #000}
+html[data-theme='classic'] .cbtn:not(.icon-only),html[data-theme='classic'] .sbtn,
+html[data-theme='classic'] .mbtn,html[data-theme='classic'] .hud-pill{
+  background:none;box-shadow:none;border:1px solid transparent;border-image:@BTN@ 2 fill / 6px / 0 stretch;
+  image-rendering:pixelated;transition:none;text-shadow:1px 1px 0 #000;
+}
+html[data-theme='classic'] .cbtn:not(.icon-only):hover,html[data-theme='classic'] .sbtn:hover,
+html[data-theme='classic'] .mbtn:hover,html[data-theme='classic'] .hud-pill:hover{border-image-source:@BTN_H@;box-shadow:none}
+html[data-theme='classic'] .cbtn.act:not(.icon-only),html[data-theme='classic'] .hud-pill.act,
+html[data-theme='classic'] .sbtn.act,html[data-theme='classic'] .mbtn.pri,html[data-theme='classic'] .mbtn.on{
+  border-image-source:@BTN_S@;color:#0b0565;text-shadow:none;box-shadow:none;
+}
+html[data-theme='classic'] .hud-pill.act b,html[data-theme='classic'] .sbtn.act,html[data-theme='classic'] .mbtn.pri{color:#0b0565}
+html[data-theme='classic'] .hud-pill.static:hover{border-image-source:@BTN@}
+html[data-theme='classic'] .brand-eyebrow::before,html[data-theme='classic'] .brand-eyebrow::after,
+html[data-theme='classic'] .orn i,html[data-theme='classic'] #toast::before,
+html[data-theme='classic'] .switch input:checked+i::after,html[data-theme='classic'] .dp-d.edge,
+html[data-theme='classic'] .filmstrip button.active,html[data-theme='classic'] .crystal-mark,
+html[data-theme='classic'] .fbadge,html[data-theme='classic'] .tchip.act{box-shadow:none}
+html[data-theme='classic'] .crystal-mark::before{border-color:rgba(255,255,255,.5);animation:none}
+html[data-theme='classic'] .orn span,html[data-theme='classic'] .orn span+i+span{background:#8a8ee0;height:2px}
+html[data-theme='classic'] .ss-card{box-shadow:0 0 0 1px #868385,0 0 0 4px #000;border:1px solid #fff}
+html[data-theme='classic'] .tchip{transition:none}
+html[data-theme='classic'] .tchip:hover{transform:none;border-color:#fff}
+html[data-theme='classic'] .tchip.act .tc-name{background:#6482ff}
+html[data-theme='classic'] .atlas-head::before{display:none}
+html[data-theme='classic'] .brand-title{text-shadow:none}
+html[data-theme='classic'] .ss-sep .sep-dia{box-shadow:none}
+html[data-theme='classic'] .ss-sep .sep-lbl{text-shadow:1px 1px 0 #000}
+html[data-theme='classic'] .ss-sep .sep-line{background:#5a5fd8;height:2px}
+html[data-theme='classic'] .ss-sep.year .sep-line{background:#8c96f4}
+html[data-theme='classic'] .mtitle,html[data-theme='classic'] .brand-eyebrow,html[data-theme='classic'] .source-lbl,
+html[data-theme='classic'] .m-counter,html[data-theme='classic'] .dp-title{text-shadow:1px 1px 0 #000}
+"""
+CLASSIC_CSS = (CLASSIC_CSS.replace("@FRAME@", PX_FRAME).replace("@TAB_OFF@", PX_TAB_OFF).replace("@TAB_ON@", PX_TAB_ON)
+               .replace("@BTN_H@", PX_BTN_HOVER).replace("@BTN_S@", PX_BTN_SEL).replace("@BTN@", PX_BTN))
+
+
+_DAWN = {
+    "_label": "Dawn", "_meta": "#080a10", "scheme": "dark", "fx": "block",
+    "page_bg": ("radial-gradient(ellipse 70% 38% at 50% -8%, rgba(134,189,219,.13), transparent 70%), "
+                "radial-gradient(ellipse 45% 26% at 92% 2%, rgba(220,188,108,.09), transparent 70%), #080a10"),
+    "page_txt": "#ece6d4", "page_mut": "#a39f8c", "page_soft": "#d2cab0", "page_faint": "#7d7a6b",
+    "page_line": "rgba(196,184,150,.17)",
+    "page_ac": "#dcbc6c", "page_ac2": "#f4e2a8", "page_ac3": "#a8884a", "page_ac_rgb": "220,188,108",
+    "txt": "#ece6d4", "txt_hi": "#ffffff", "mut": "#a39f8c", "faint": "#7d7a6b",
+    "gold": "#dcbc6c", "gold_2": "#f4e2a8", "gold_3": "#a8884a", "ac": "220,188,108",
+    "on_ac": "#16110a", "sel_txt": "#ffffff",
+    "ae": "134,189,219", "aether": "#86bddb",
+    "fav": "#e4697b", "fav_rgb": "228,105,123", "err": "#ff9aa6", "ok": "#8fe0b4",
+    "win": "linear-gradient(180deg,rgba(36,39,54,.95),rgba(16,18,27,.97))",
+    "win_solid": "linear-gradient(180deg,#242736,#12141d)",
+    "win_border": "2px solid rgba(196,184,150,.34)",
+    "win_edge": "inset 0 0 0 1px rgba(0,0,0,.6),inset 0 0 0 2px rgba(255,255,255,.045)",
+    "win_shadow": "0 14px 38px rgba(0,0,0,.55)", "r_win": "6px",
+    "line": "rgba(196,184,150,.17)", "bdr": "rgba(196,184,150,.17)", "bdr_hi": "rgba(224,198,128,.62)",
+    "frame": "rgba(196,184,150,.42)",
+    "panel": "rgba(0,0,0,.3)", "panel_bdr": "rgba(196,184,150,.17)",
+    "inset": "#0b0d14", "inset_bdr": "rgba(196,184,150,.17)", "inset_sh": "inset 0 1px 3px rgba(0,0,0,.5)",
+    "code_bg": "rgba(0,0,0,.4)", "code_txt": "#cfc8b0",
+    "btn": "linear-gradient(180deg,#2d3142,#191b26)", "btn_bw": "1px", "btn_bdr": "rgba(196,184,150,.34)",
+    "btn_sh": "inset 0 1px 0 rgba(255,255,255,.07)",
+    "btn_sh_hover": "inset 0 1px 0 rgba(255,255,255,.1),0 0 12px rgba(220,188,108,.16)",
+    "btn_txt": "#ece6d4", "btn_txt2": "#a39f8c", "btn_ac": "#dcbc6c", "btn_hover_bdr": "#dcbc6c",
+    "btn_hover_txt": "#f4e2a8", "r_btn": "4px",
+    "sact": "linear-gradient(180deg,#f3e0a6,#c9a458)", "sact_bdr": "#ecd48c", "sact_txt": "#1c1508",
+    "tab_on_fill": "linear-gradient(180deg,#43391f,#262012 calc(100% - 3px),#dcbc6c calc(100% - 3px))", "tab_on_edge": "#8a7440",
+    "tab_off_fill": "transparent", "tab_off_edge": "transparent",
+    "tab_txt": "#ece6d4", "tab_clip": _TAB, "tab_clip_in": _TAB_INNER,
+    "gem_on": GEM_ON, "gem_off": GEM_OFF,
+    "card_bg": "#0f1118", "card_bdr": "rgba(196,184,150,.26)",
+    "card_foot": "linear-gradient(180deg,#191c27,#10121a)", "card_foot_bdr": "rgba(196,184,150,.2)",
+    "media_bg": "radial-gradient(ellipse at 50% 40%,#10152a,#05070d)", "rad": "5px",
+    "brand_grad": "linear-gradient(180deg,#fff7de 0%,#dcbc6c 62%,#a8884a 100%)",
+    "scr_thumb": "linear-gradient(90deg,#cdb98a,#8e7a4a)", "hl": "220,188,108",
+}
+
+# Dawn: same boxes as every other theme, but plain rectangles in its own gold, and no gem.
+_DAWN_LOOK = {**_DAWN, "tab_clip": _RECT, "tab_clip_in": _RECT_IN, "gem_on": "none", "gem_off": "none"}
+
+# Missing keys fall back to the game-style defaults above, so a theme only lists what is different.
+THEMES = {
+    "dawn": _DAWN_LOOK,
+
+    # ---- Dark: charcoal leather, gold frame, grey pill buttons -------------------------------
+    "dark": {**_DAWN,
+        "_label": "Dark", "_meta": "#101012", "fx": "none",
+        "page_bg": ("radial-gradient(ellipse 80% 45% at 50% -8%,rgba(120,120,126,.22),transparent 70%),"
+                    "radial-gradient(ellipse 45% 26% at 92% 2%,rgba(181,156,99,.08),transparent 70%),#101012"),
+        "page_txt": "#ececec", "page_mut": "#a4a4a4", "page_soft": "#cfcfcf", "page_faint": "#7a7a7a",
+        "page_line": "rgba(255,255,255,.14)",
+        "page_ac": "#d9c08a", "page_ac2": "#f1dfae", "page_ac3": "#a8905c", "page_ac_rgb": "217,192,138",
+        "txt": "#f2f2f2", "mut": "#aaaaaa", "faint": "#808080",
+        "gold": "#d9c08a", "gold_2": "#f1dfae", "gold_3": "#a8905c", "ac": "217,192,138", "on_ac": "#1a140a",
+        "win": "linear-gradient(180deg,#393939 0%,#2e2e2e 45%,#262626 100%)",
+        "win_solid": "linear-gradient(180deg,#393939 0%,#2e2e2e 45%,#262626 100%)",
+        "win_border": "2px solid #b59c63",
+        "win_edge": "inset 0 0 0 1px #000,inset 0 0 0 2px rgba(255,255,255,.05)",
+        "win_shadow": "0 0 0 1px #000,0 14px 34px rgba(0,0,0,.6)", "r_win": "9px",
+        "line": "rgba(255,255,255,.2)", "bdr": "rgba(255,255,255,.13)", "bdr_hi": "rgba(217,192,138,.7)",
+        "frame": "#b59c63",
+        "panel": "rgba(0,0,0,.28)", "panel_bdr": "rgba(255,255,255,.1)",
+        "inset": "#1d1d1d", "inset_bdr": "#4a4a4a", "inset_sh": "inset 0 1px 3px rgba(0,0,0,.6)",
+        "code_bg": "rgba(0,0,0,.35)", "code_txt": "#d8d8d8",
+        "btn": "linear-gradient(180deg,#6a6a6a 0%,#484848 48%,#323232 100%)", "btn_bdr": "#101010",
+        "btn_sh": "inset 0 1px 0 rgba(255,255,255,.3),0 1px 2px rgba(0,0,0,.6)",
+        "btn_sh_hover": "inset 0 1px 0 rgba(255,255,255,.4),0 0 10px rgba(217,192,138,.3)",
+        "btn_txt": "#ffffff", "btn_txt2": "#ededed", "btn_ac": "#f1dfae", "btn_hover_bdr": "#d9c08a",
+        "btn_hover_txt": "#ffffff", "r_btn": "999px",
+        "sact": "linear-gradient(180deg,#ecd69e,#b8985a)", "sact_bdr": "#f3e2b0", "sact_txt": "#1a140a",
+        "tab_on_fill": "linear-gradient(180deg,#575757 0%,#3a3a3a 44%,#202020 45%,#141414 100%)", "tab_on_edge": "#6e6e6e",
+        "tab_off_fill": "linear-gradient(180deg,#7a7a7a 0%,#5c5c5c 46%,#4a4a4a 47%,#404040 100%)", "tab_off_edge": "#8e8e8e",
+        "tab_txt": "#ffffff",
+        "card_bg": "#222222", "card_bdr": "rgba(181,156,99,.6)",
+        "card_foot": "linear-gradient(180deg,#3a3a3a,#2c2c2c)", "card_foot_bdr": "rgba(255,255,255,.1)",
+        "media_bg": "radial-gradient(ellipse at 50% 40%,#222,#090909)", "rad": "7px",
+        "brand_grad": "linear-gradient(180deg,#ffffff 0%,#e8dec4 60%,#b9a678 100%)",
+        "scr_thumb": "linear-gradient(90deg,#d9c08a,#8e7a4a)", "hl": "190,150,90",
+    },
+
+    # ---- Light: warm parchment, bronze frame, brown pill buttons -----------------------------
+    "light": {**_DAWN,
+        "_label": "Light", "_meta": "#17120d", "scheme": "light", "fx": "none",
+        "page_bg": ("radial-gradient(ellipse 80% 45% at 50% -8%,rgba(190,140,80,.2),transparent 70%),"
+                    "radial-gradient(ellipse 45% 26% at 92% 2%,rgba(240,180,90,.08),transparent 70%),#17120d"),
+        "page_txt": "#efe6d8", "page_mut": "#b3a48e", "page_soft": "#dccfb8", "page_faint": "#8a7c68",
+        "page_line": "rgba(240,200,140,.2)",
+        "page_ac": "#f0b45a", "page_ac2": "#ffd994", "page_ac3": "#b8843c", "page_ac_rgb": "240,180,90",
+        "txt": "#4d3322", "txt_hi": "#2a1608", "mut": "#7d634c", "faint": "#9a8068", "sel_txt": "#2a1608",
+        "gold": "#a05a12", "gold_2": "#6e3a06", "gold_3": "#c88a42", "ac": "170,100,30", "on_ac": "#fff8ea",
+        "ae": "47,111,168", "aether": "#2f6fa8",
+        "fav": "#d8485f", "fav_rgb": "216,72,95", "err": "#b3203c", "ok": "#1e7a46",
+        "win": "linear-gradient(180deg,#fae9cd 0%,#f3dab5 55%,#ecd0a6 100%)",
+        "win_solid": "linear-gradient(180deg,#fae9cd 0%,#f3dab5 55%,#ecd0a6 100%)",
+        "win_border": "2px solid #8a6b4b",
+        "win_edge": "inset 0 0 0 1px #f6e9d2,inset 0 0 0 2px rgba(60,35,15,.3)",
+        "win_shadow": "0 0 0 1px #2c1c10,0 14px 34px rgba(0,0,0,.55)", "r_win": "9px",
+        "line": "rgba(110,70,35,.4)", "bdr": "rgba(110,70,35,.28)", "bdr_hi": "rgba(160,90,18,.7)",
+        "frame": "#8a6b4b",
+        "panel": "rgba(120,80,40,.12)", "panel_bdr": "rgba(110,70,35,.25)",
+        "inset": "#fcf1de", "inset_bdr": "#b89a78", "inset_sh": "inset 0 1px 3px rgba(90,55,20,.25)",
+        "code_bg": "rgba(120,80,40,.14)", "code_txt": "#5a3c28",
+        "btn": "linear-gradient(180deg,#917760 0%,#6a4f38 52%,#5b432e 100%)", "btn_bdr": "#2e1e12",
+        "btn_sh": "inset 0 1px 0 rgba(255,235,210,.38),0 1px 2px rgba(60,30,10,.5)",
+        "btn_sh_hover": "inset 0 1px 0 rgba(255,240,220,.5),0 0 10px rgba(240,170,70,.4)",
+        "btn_txt": "#ffffff", "btn_txt2": "#fbeede", "btn_ac": "#ffdc94", "btn_hover_bdr": "#f0b45a",
+        "btn_hover_txt": "#ffffff", "r_btn": "999px",
+        "sact": "linear-gradient(180deg,#fcc96e,#e8962c)", "sact_bdr": "#a8620f", "sact_txt": "#2a1608",
+        "tab_on_fill": "linear-gradient(180deg,#76573a 0%,#5e4328 44%,#33200c 45%,#27160a 100%)", "tab_on_edge": "#8a6b4b",
+        "tab_off_fill": "linear-gradient(180deg,#b49c82 0%,#9a8268 46%,#8c745b 47%,#80694f 100%)", "tab_off_edge": "#cdb594",
+        "tab_txt": "#ffffff",
+        "card_bg": "#e6cca2", "card_bdr": "#8a6b4b",
+        "card_foot": "linear-gradient(180deg,#f8e6c6,#efd5ab)", "card_foot_bdr": "rgba(90,60,30,.3)",
+        "media_bg": "radial-gradient(ellipse at 50% 40%,#2a2218,#0c0a06)", "rad": "7px",
+        "brand_grad": "linear-gradient(180deg,#8a5a2c 0%,#5a3818 60%,#3c230e 100%)",
+        "scr_thumb": "linear-gradient(90deg,#e0bf92,#8a6a48)", "hl": "246,172,70",
+    },
+
+    # ---- Classic FF: royal blue, pixel borders ---------------------------------------------------
+    "classic": {**_DAWN,
+        "_label": "Classic FF", "_meta": "#02000e", "fx": "none",
+        "page_bg": "#02000e",
+        "page_txt": "#ffffff", "page_mut": "#a9b4ff", "page_soft": "#d6dcff", "page_faint": "#6f78d0",
+        "page_line": "#3a3fb0",
+        "page_ac": "#c8d4ff", "page_ac2": "#ffffff", "page_ac3": "#7c8cf0", "page_ac_rgb": "200,212,255",
+        "txt": "#ffffff", "mut": "#b4bcff", "faint": "#8c96e8",
+        "gold": "#cfd9ff", "gold_2": "#ffffff", "gold_3": "#8c9cf4", "ac": "200,212,255", "on_ac": "#000050",
+        "sel_txt": "#ffffff",
+        "ae": "154,208,255", "aether": "#9ad0ff",
+        "fav": "#ff8aa8", "fav_rgb": "255,138,168",
+        "win": "#26009f", "win_solid": "#26009f",
+        "win_border": "2px solid #26009f",
+        "win_edge": "0 0 0 0 transparent",
+        "win_shadow": "0 0 0 0 transparent", "r_win": "0",
+        "line": "#6a70e8", "bdr": "#5a5fd8", "bdr_hi": "#ffffff", "frame": "#ffffff",
+        "panel": "#1a0072", "panel_bdr": "#5a5fd8",
+        "inset": "#12004f", "inset_bdr": "#868385", "inset_sh": "inset 0 3px 0 #000",
+        "code_bg": "#12004f", "code_txt": "#e0e6ff",
+        "btn": "#6482ff", "btn_bdr": "#000000",
+        "btn_sh": "0 0 0 0 transparent", "btn_sh_hover": "0 0 0 0 transparent",
+        "btn_txt": "#ffffff", "btn_txt2": "#ffffff", "btn_ac": "#ffffff", "btn_hover_bdr": "#ffffff",
+        "btn_hover_txt": "#ffffff", "r_btn": "0",
+        "sact": "#e6ebff", "sact_bdr": "#000000", "sact_txt": "#0b0565",
+        "tab_on_fill": "#1a1093", "tab_on_edge": "#000000",
+        "tab_off_fill": "#3a30dc", "tab_off_edge": "#000000",
+        "tab_txt": "#ffffff", "tab_clip": _RECT, "tab_clip_in": _RECT_IN,
+        "gem_on": "none", "gem_off": "none",
+        "card_bg": "#12004f", "card_bdr": "#ffffff",
+        "card_foot": "#26009f", "card_foot_bdr": "#000000",
+        "media_bg": "#000024", "rad": "0",
+        "brand_grad": "linear-gradient(180deg,#ffffff 0 50%,#c8d4ff 50% 100%)",
+        "scr_thumb": "#c8d4ff", "hl": "100,130,255",
+    },
+
+    # ---- Clear Blue ----------------------------------------------------------------------------------
+    "blue": {**_DAWN,
+        "_label": "Clear Blue", "_meta": "#050c20", "fx": "none",
+        "page_bg": ("radial-gradient(ellipse 80% 45% at 50% -8%,rgba(60,110,230,.26),transparent 70%),"
+                    "radial-gradient(ellipse 45% 26% at 92% 2%,rgba(127,180,255,.1),transparent 70%),#050c20"),
+        "page_txt": "#eaf2ff", "page_mut": "#9db8ea", "page_soft": "#c8dcff", "page_faint": "#6f8cc4",
+        "page_line": "rgba(120,170,255,.25)",
+        "page_ac": "#7fb4ff", "page_ac2": "#c4dcff", "page_ac3": "#4d84d8", "page_ac_rgb": "127,180,255",
+        "txt": "#f4f8ff", "mut": "#a9c0ee", "faint": "#7f9bd0",
+        "gold": "#8cbcff", "gold_2": "#c8deff", "gold_3": "#4d84d8", "ac": "127,180,255", "on_ac": "#06163c",
+        "ae": "168,208,255", "aether": "#a8d0ff",
+        "fav": "#ff8aa0", "fav_rgb": "255,138,160",
+        "win": "radial-gradient(ellipse 85% 90% at 50% 45%,#1c3070 0%,#233f8a 55%,#2f5cb4 100%)",
+        "win_solid": "radial-gradient(ellipse 85% 90% at 50% 45%,#1c3070 0%,#233f8a 55%,#2f5cb4 100%)",
+        "win_border": "2px solid #4c88e0",
+        "win_edge": "inset 0 0 18px rgba(110,160,255,.35),inset 0 0 0 1px rgba(10,30,90,.8)",
+        "win_shadow": "0 0 0 1px #0a1840,0 14px 34px rgba(0,0,0,.55)", "r_win": "2px",
+        "line": "rgba(150,190,255,.55)", "bdr": "rgba(150,190,255,.3)", "bdr_hi": "#8cbcff", "frame": "#4c88e0",
+        "panel": "rgba(5,20,70,.4)", "panel_bdr": "rgba(140,180,255,.28)",
+        "inset": "#10215a", "inset_bdr": "#3c64b4", "inset_sh": "inset 0 1px 3px rgba(0,0,20,.55)",
+        "code_bg": "rgba(5,15,60,.5)", "code_txt": "#d4e4ff",
+        "btn": ("radial-gradient(ellipse 55% 110% at 50% 55%,rgba(8,24,90,.45),transparent 70%),"
+                "linear-gradient(180deg,#2d5ecc 0%,#1d44a8 70%,#2c5ccc 100%)"),
+        "btn_bdr": "#0c1e5c",
+        "btn_sh": "inset 0 1px 0 rgba(170,200,255,.55),inset 0 -2px 0 #5c92f0,0 2px 3px rgba(0,0,0,.45)",
+        "btn_sh_hover": "inset 0 1px 0 rgba(200,222,255,.7),inset 0 -2px 0 #7aa8f8,0 0 10px rgba(127,180,255,.4)",
+        "btn_txt": "#ffffff", "btn_txt2": "#e8f0ff", "btn_ac": "#bcd8ff", "btn_hover_bdr": "#8cbcff",
+        "btn_hover_txt": "#ffffff", "r_btn": "1px",
+        "sact": "linear-gradient(180deg,#a4ccff,#5a94ec)", "sact_bdr": "#d4e6ff", "sact_txt": "#06163c",
+        "tab_on_fill": "linear-gradient(90deg,#0b2476 0%,#14308a 100%)", "tab_on_edge": "#2c4aa0",
+        "tab_off_fill": "linear-gradient(90deg,#3f5ea8 0%,#5674ba 100%)", "tab_off_edge": "#88a6e0",
+        "tab_txt": "#ffffff",
+        "card_bg": "#142456", "card_bdr": "#4c88e0",
+        "card_foot": "linear-gradient(180deg,#2a4a9a,#1e3a82)", "card_foot_bdr": "rgba(140,180,255,.4)",
+        "media_bg": "radial-gradient(ellipse at 50% 40%,#101c40,#040818)", "rad": "2px",
+        "brand_grad": "linear-gradient(180deg,#ffffff 0%,#b8d2ff 100%)",
+        "scr_thumb": "linear-gradient(90deg,#9cc4ff,#4d84d8)", "hl": "200,160,110",
+    },
+
+    # ---- Clear White (light silver, brown text) ------------------------------------------------------
+    "white": {**_DAWN,
+        "_label": "Clear White", "_meta": "#16181a", "scheme": "light", "fx": "none",
+        "page_bg": ("radial-gradient(ellipse 80% 45% at 50% -8%,rgba(210,214,220,.2),transparent 70%),"
+                    "#16181a"),
+        "page_txt": "#ecedee", "page_mut": "#a8abae", "page_soft": "#d0d2d4", "page_faint": "#7a7d80",
+        "page_line": "rgba(220,224,228,.2)",
+        "page_ac": "#e6e8ec", "page_ac2": "#ffffff", "page_ac3": "#9c9fa4", "page_ac_rgb": "230,232,236",
+        "txt": "#5a392f", "txt_hi": "#3a2018", "mut": "#7c6a62", "faint": "#948480", "sel_txt": "#2a1208",
+        "gold": "#a65a1c", "gold_2": "#74360a", "gold_3": "#c88040", "ac": "170,98,36", "on_ac": "#ffffff",
+        "ae": "47,111,168", "aether": "#2f6fa8",
+        "fav": "#c8324f", "fav_rgb": "200,50,79", "err": "#b3203c", "ok": "#1e7a46",
+        "win": "radial-gradient(ellipse 85% 90% at 50% 45%,#b1b4b7 0%,#c2c5c8 55%,#d6d9dc 100%)",
+        "win_solid": "radial-gradient(ellipse 85% 90% at 50% 45%,#b1b4b7 0%,#c2c5c8 55%,#d6d9dc 100%)",
+        "win_border": "2px solid #e2e4e6",
+        "win_edge": "inset 0 0 16px rgba(255,255,255,.55),inset 0 0 0 1px rgba(80,80,84,.7)",
+        "win_shadow": "0 0 0 1px #3a3b3d,0 14px 34px rgba(0,0,0,.5)", "r_win": "2px",
+        "line": "rgba(80,70,70,.4)", "bdr": "rgba(70,60,60,.28)", "bdr_hi": "rgba(166,90,28,.8)", "frame": "#e2e4e6",
+        "panel": "rgba(255,255,255,.35)", "panel_bdr": "rgba(80,70,70,.25)",
+        "inset": "#e6e8ea", "inset_bdr": "#9a9ca0", "inset_sh": "inset 0 1px 3px rgba(60,60,64,.3)",
+        "code_bg": "rgba(60,50,50,.12)", "code_txt": "#5a392f",
+        "btn": ("radial-gradient(ellipse 55% 110% at 50% 55%,rgba(70,70,70,.38),transparent 70%),"
+                "linear-gradient(180deg,#b8b8b8,#979797)"),
+        "btn_bdr": "#6c6c6c",
+        "btn_sh": "inset 0 1px 0 rgba(255,255,255,.7),inset 0 -2px 0 #d4d4d4,0 2px 3px rgba(0,0,0,.35)",
+        "btn_sh_hover": "inset 0 1px 0 #fff,inset 0 -2px 0 #e6e6e6,0 0 8px rgba(255,255,255,.5)",
+        "btn_txt": "#ffffff", "btn_txt2": "#ffffff", "btn_ac": "#ffffff", "btn_hover_bdr": "#ffffff",
+        "btn_hover_txt": "#ffffff", "r_btn": "1px",
+        "sact": "linear-gradient(180deg,#f8c680,#e09a3c)", "sact_bdr": "#fff0d0", "sact_txt": "#2a1608",
+        "tab_on_fill": "linear-gradient(180deg,#6c6c6c,#5a5a5a)", "tab_on_edge": "#3e3e3e",
+        "tab_off_fill": "linear-gradient(180deg,#a8a8a8,#bababa)", "tab_off_edge": "#dedede",
+        "tab_txt": "#ffffff",
+        "card_bg": "#a8abae", "card_bdr": "#d4d6d8",
+        "card_foot": "linear-gradient(180deg,#cbced1,#b2b5b8)", "card_foot_bdr": "rgba(60,60,64,.3)",
+        "media_bg": "radial-gradient(ellipse at 50% 40%,#2a2c30,#0c0d0f)", "rad": "2px",
+        "brand_grad": "linear-gradient(180deg,#7c4c3a 0%,#4c2a22 100%)",
+        "scr_thumb": "linear-gradient(90deg,#f0f2f4,#9c9fa4)", "hl": "244,176,96",
+    },
+
+    # ---- Clear Green --------------------------------------------------------------------------------------
+    "green": {**_DAWN,
+        "_label": "Clear Green", "_meta": "#07140a", "fx": "none",
+        "page_bg": "radial-gradient(ellipse 80% 45% at 50% -8%,rgba(90,180,50,.24),transparent 70%),#07140a",
+        "page_txt": "#eaf6e2", "page_mut": "#a8cf90", "page_soft": "#cfe8bc", "page_faint": "#6f9a58",
+        "page_line": "rgba(140,220,90,.22)",
+        "page_ac": "#b8ec70", "page_ac2": "#e0ffb4", "page_ac3": "#7cc040", "page_ac_rgb": "184,236,112",
+        "txt": "#f6fff0", "mut": "#bde0a0", "faint": "#8cb870",
+        "gold": "#b8ec70", "gold_2": "#e0ffb4", "gold_3": "#7cc040", "ac": "184,236,112", "on_ac": "#0c2404",
+        "ae": "224,255,180", "aether": "#e0ffb4",
+        "fav": "#ff9aa8", "fav_rgb": "255,154,168",
+        "win": "radial-gradient(ellipse 85% 90% at 50% 45%,#2f6c1a 0%,#3b7f22 55%,#4f9a2c 100%)",
+        "win_solid": "radial-gradient(ellipse 85% 90% at 50% 45%,#2f6c1a 0%,#3b7f22 55%,#4f9a2c 100%)",
+        "win_border": "2px solid #72c042",
+        "win_edge": "inset 0 0 18px rgba(150,230,90,.35),inset 0 0 0 1px rgba(10,50,5,.8)",
+        "win_shadow": "0 0 0 1px #143008,0 14px 34px rgba(0,0,0,.55)", "r_win": "2px",
+        "line": "rgba(190,250,140,.5)", "bdr": "rgba(190,240,150,.3)", "bdr_hi": "#b8ec70", "frame": "#72c042",
+        "panel": "rgba(10,50,5,.35)", "panel_bdr": "rgba(170,240,120,.28)",
+        "inset": "#1b440c", "inset_bdr": "#5aa032", "inset_sh": "inset 0 1px 3px rgba(0,20,0,.55)",
+        "code_bg": "rgba(5,40,0,.5)", "code_txt": "#e0f6cc",
+        "btn": ("radial-gradient(ellipse 55% 110% at 50% 55%,rgba(20,60,5,.42),transparent 70%),"
+                "linear-gradient(180deg,#3f8a1e 0%,#4a9a26 60%,#70c22e 100%)"),
+        "btn_bdr": "#1c4a08",
+        "btn_sh": "inset 0 1px 0 rgba(200,255,150,.5),inset 0 -2px 0 #88da3c,0 2px 3px rgba(0,0,0,.4)",
+        "btn_sh_hover": "inset 0 1px 0 rgba(220,255,180,.7),inset 0 -2px 0 #a4ee58,0 0 10px rgba(184,236,112,.45)",
+        "btn_txt": "#ffffff", "btn_txt2": "#f2ffe6", "btn_ac": "#e0ffb4", "btn_hover_bdr": "#b8ec70",
+        "btn_hover_txt": "#ffffff", "r_btn": "1px",
+        "sact": "linear-gradient(180deg,#d8fa9e,#86d03c)", "sact_bdr": "#eaffc8", "sact_txt": "#0c2404",
+        "tab_on_fill": "linear-gradient(180deg,#134606,#1c580a)", "tab_on_edge": "#0a2a02",
+        "tab_off_fill": "linear-gradient(180deg,#3e7f25,#4e9030)", "tab_off_edge": "#84c25c",
+        "tab_txt": "#ffffff",
+        "card_bg": "#1e4a0e", "card_bdr": "#72c042",
+        "card_foot": "linear-gradient(180deg,#408c22,#316f18)", "card_foot_bdr": "rgba(170,240,110,.4)",
+        "media_bg": "radial-gradient(ellipse at 50% 40%,#12280a,#040a02)", "rad": "2px",
+        "brand_grad": "linear-gradient(180deg,#ffffff 0%,#d4f2b0 100%)",
+        "scr_thumb": "linear-gradient(90deg,#c8f488,#6cb038)", "hl": "190,170,70",
+    },
+
+    # ---- Clear Grey ----------------------------------------------------------------------------------------
+    "grey": {**_DAWN,
+        "_label": "Clear Grey", "_meta": "#101113", "fx": "none",
+        "page_bg": "radial-gradient(ellipse 80% 45% at 50% -8%,rgba(150,154,160,.2),transparent 70%),#101113",
+        "page_txt": "#ececee", "page_mut": "#a6a8ac", "page_soft": "#cfd0d3", "page_faint": "#7a7c80",
+        "page_line": "rgba(200,204,210,.18)",
+        "page_ac": "#e0c48e", "page_ac2": "#f4e2b8", "page_ac3": "#a8905c", "page_ac_rgb": "224,196,142",
+        "txt": "#f4f4f6", "mut": "#b2b4b8", "faint": "#85878b",
+        "gold": "#e0c48e", "gold_2": "#f4e2b8", "gold_3": "#a8905c", "ac": "224,196,142", "on_ac": "#1a140a",
+        "fav": "#ee7088", "fav_rgb": "238,112,136",
+        "win": "radial-gradient(ellipse 85% 90% at 50% 45%,#44464a 0%,#505256 55%,#616367 100%)",
+        "win_solid": "radial-gradient(ellipse 85% 90% at 50% 45%,#44464a 0%,#505256 55%,#616367 100%)",
+        "win_border": "2px solid #8c8e92",
+        "win_edge": "inset 0 0 16px rgba(190,194,200,.3),inset 0 0 0 1px rgba(20,20,22,.8)",
+        "win_shadow": "0 0 0 1px #18191b,0 14px 34px rgba(0,0,0,.55)", "r_win": "2px",
+        "line": "rgba(200,204,210,.4)", "bdr": "rgba(200,204,210,.22)", "bdr_hi": "#e0c48e", "frame": "#8c8e92",
+        "panel": "rgba(0,0,0,.28)", "panel_bdr": "rgba(200,204,210,.2)",
+        "inset": "#2b2d31", "inset_bdr": "#6a6c70", "inset_sh": "inset 0 1px 3px rgba(0,0,0,.55)",
+        "code_bg": "rgba(0,0,0,.35)", "code_txt": "#dcdde0",
+        "btn": ("radial-gradient(ellipse 55% 110% at 50% 55%,rgba(20,20,20,.4),transparent 70%),"
+                "linear-gradient(180deg,#6a6c70,#4e5054)"),
+        "btn_bdr": "#2a2b2e",
+        "btn_sh": "inset 0 1px 0 rgba(255,255,255,.4),inset 0 -2px 0 #888a8e,0 2px 3px rgba(0,0,0,.4)",
+        "btn_sh_hover": "inset 0 1px 0 rgba(255,255,255,.55),inset 0 -2px 0 #a4a6aa,0 0 8px rgba(224,196,142,.35)",
+        "btn_txt": "#ffffff", "btn_txt2": "#f0f0f2", "btn_ac": "#f4e2b8", "btn_hover_bdr": "#e0c48e",
+        "btn_hover_txt": "#ffffff", "r_btn": "1px",
+        "sact": "linear-gradient(180deg,#f2dcae,#c8a468)", "sact_bdr": "#f8ead0", "sact_txt": "#1a140a",
+        "tab_on_fill": "linear-gradient(180deg,#202020,#323232)", "tab_on_edge": "#101010",
+        "tab_off_fill": "linear-gradient(180deg,#5a5a5a,#727272)", "tab_off_edge": "#9c9c9c",
+        "tab_txt": "#ffffff",
+        "card_bg": "#2e3034", "card_bdr": "#8c8e92",
+        "card_foot": "linear-gradient(180deg,#585a5e,#46484c)", "card_foot_bdr": "rgba(200,204,210,.3)",
+        "media_bg": "radial-gradient(ellipse at 50% 40%,#1c1e22,#08090a)", "rad": "2px",
+        "brand_grad": "linear-gradient(180deg,#ffffff 0%,#d0d2d6 100%)",
+        "scr_thumb": "linear-gradient(90deg,#d8dadf,#808286)", "hl": "196,156,104",
+    },
+
+    # ---- Clear Pink -------------------------------------------------------------------------------------------
+    "pink": {**_DAWN,
+        "_label": "Clear Pink", "_meta": "#1c0f1a", "scheme": "light", "fx": "none",
+        "page_bg": "radial-gradient(ellipse 80% 45% at 50% -8%,rgba(245,150,225,.22),transparent 70%),#1c0f1a",
+        "page_txt": "#f6e6f2", "page_mut": "#c8a0bc", "page_soft": "#e6c8dc", "page_faint": "#9a6e88",
+        "page_line": "rgba(255,160,230,.22)",
+        "page_ac": "#ff9ae0", "page_ac2": "#ffd0f2", "page_ac3": "#d060b0", "page_ac_rgb": "255,154,224",
+        "txt": "#5c2f40", "txt_hi": "#3a1424", "mut": "#86566a", "faint": "#a07688", "sel_txt": "#3a1424",
+        "gold": "#b02a8a", "gold_2": "#7e1a62", "gold_3": "#d060b0", "ac": "176,42,138", "on_ac": "#ffffff",
+        "ae": "122,58,176", "aether": "#7a3ab0",
+        "fav": "#c82a52", "fav_rgb": "200,42,82", "err": "#b3203c", "ok": "#1e7a46",
+        "win": "radial-gradient(ellipse 85% 90% at 50% 45%,#e5aada 0%,#ebb8e2 55%,#f3c9ec 100%)",
+        "win_solid": "radial-gradient(ellipse 85% 90% at 50% 45%,#e5aada 0%,#ebb8e2 55%,#f3c9ec 100%)",
+        "win_border": "2px solid #f8d4f2",
+        "win_edge": "inset 0 0 18px rgba(255,255,255,.4),inset 0 0 0 1px rgba(120,50,100,.55)",
+        "win_shadow": "0 0 0 1px #4a2040,0 14px 34px rgba(0,0,0,.5)", "r_win": "2px",
+        "line": "rgba(150,60,120,.45)", "bdr": "rgba(120,50,100,.3)", "bdr_hi": "rgba(176,42,138,.8)", "frame": "#f8d4f2",
+        "panel": "rgba(255,255,255,.3)", "panel_bdr": "rgba(120,50,100,.25)",
+        "inset": "#f8dcf2", "inset_bdr": "#c78cb8", "inset_sh": "inset 0 1px 3px rgba(110,40,90,.25)",
+        "code_bg": "rgba(120,50,100,.12)", "code_txt": "#5c2f40",
+        "btn": ("radial-gradient(ellipse 55% 110% at 50% 55%,rgba(160,30,120,.3),transparent 70%),"
+                "linear-gradient(180deg,#dc58be 0%,#ec72d4 60%,#fc92e8 100%)"),
+        "btn_bdr": "#9a3a84",
+        "btn_sh": "inset 0 1px 0 rgba(255,222,250,.7),inset 0 -2px 0 #ffb2ee,0 2px 3px rgba(0,0,0,.3)",
+        "btn_sh_hover": "inset 0 1px 0 rgba(255,235,252,.85),inset 0 -2px 0 #ffc6f4,0 0 10px rgba(255,140,230,.55)",
+        "btn_txt": "#ffffff", "btn_txt2": "#ffffff", "btn_ac": "#ffffff", "btn_hover_bdr": "#ffffff",
+        "btn_hover_txt": "#ffffff", "r_btn": "1px",
+        "sact": "linear-gradient(180deg,#ffe8a2,#f2b040)", "sact_bdr": "#fff4cc", "sact_txt": "#4a2208",
+        "tab_on_fill": "linear-gradient(180deg,#c84aa8,#d85cb8)", "tab_on_edge": "#9a2e80",
+        "tab_off_fill": "linear-gradient(180deg,#ff80dc,#ff9ae6)", "tab_off_edge": "#ffc8f2",
+        "tab_txt": "#ffffff",
+        "card_bg": "#c98cbc", "card_bdr": "#f8d4f2",
+        "card_foot": "linear-gradient(180deg,#f4c8ec,#e6aedb)", "card_foot_bdr": "rgba(120,50,100,.3)",
+        "media_bg": "radial-gradient(ellipse at 50% 40%,#2a1226,#0c050a)", "rad": "2px",
+        "brand_grad": "linear-gradient(180deg,#8e3a56 0%,#5c2236 100%)",
+        "scr_thumb": "linear-gradient(90deg,#ffb4ea,#c8509e)", "hl": "255,200,150",
+    },
+}
+
+
+def _theme_css() -> str:
+    """One block of CSS variables per theme (Dawn also answers to :root, so it is the default)."""
+    blocks = []
+    for name, vals in THEMES.items():
+        sel = ":root,[data-theme='dawn']" if name == "dawn" else f"[data-theme='{name}']"
+        decl = []
+        for key, val in vals.items():
+            if key.startswith("_"):
+                continue
+            decl.append(f"color-scheme:{val}" if key == "scheme" else f"--{key.replace('_', '-')}:{val}")
+        blocks.append(sel + "{" + ";".join(decl) + "}")
+    return "\n".join(blocks)
+
+
+THEME_LIST = [[name, v["_label"], v["_meta"]] for name, v in THEMES.items()]   # picker order
+
+
+# ==============================================================================
+# Embedded display font (so the page makes ZERO network requests)
+# Cinzel (c) 2020 The Cinzel Project Authors (https://github.com/NDISCOVER/Cinzel)
+# Licensed under the SIL Open Font License 1.1 - https://scripts.sil.org/OFL
+# Subset to basic Latin; weight 600.
+# ==============================================================================
+
+
+# ==============================================================================
+# JavaScript (runs inside the generated HTML)
+# ==============================================================================
+
+
+# ==============================================================================
+# Privacy helper + optional thumbnails
+# ==============================================================================
+
+_MASK_WIN = re.compile(r"^([A-Za-z]:[\\/]+Users[\\/]+)[^\\/]+", re.IGNORECASE)
+_MASK_NIX = re.compile(r"^(/(?:home|Users)/)[^/]+")
+
+
+def mask_path(p: str) -> str:
+    """Hide the OS user name in text that ends up on screen."""
+    p = _MASK_WIN.sub(lambda m: m.group(1) + "\u2022\u2022\u2022", p or "")
+    return _MASK_NIX.sub(lambda m: m.group(1) + "\u2022\u2022\u2022", p)
+
+
+THUMB_PX = 720  # longest side of a preview image
+
+
+def _pillow():
+    """Import Pillow's Image module if it is installed, else None; previews are an optional extra."""
+    try:
+        from PIL import Image  # optional: only used for previews
+        return Image
+    except Exception:  # Pillow missing or broken: previews are optional
+        return None
+
+
+def thumb_fresh(src: Path, dst: Path) -> bool:
+    """True if a preview image exists and is newer than its source screenshot."""
+    try:
+        return dst.stat().st_mtime >= src.stat().st_mtime
+    except OSError:
+        return False
+
+
+def make_thumb(src: Path, dst: Path, Image=None) -> bool:
+    """Write a small JPEG preview of one screenshot; returns False if Pillow is missing or the image cannot be read."""
+    Image = Image or _pillow()
+    if Image is None:
+        return False
+    tmp = dst.with_name(f"{dst.name}.{threading.get_ident()}.tmp")
+    try:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        with Image.open(src) as im:
+            try:
+                im.draft("RGB", (THUMB_PX * 2, THUMB_PX * 2))  # JPEG: decode at reduced size
+            except Exception:  # not every image format supports draft(); a full decode still works
+                pass
+            im = im.convert("RGB")
+            im.thumbnail((THUMB_PX, THUMB_PX))
+            im.save(tmp, "JPEG", quality=80)
+        os.replace(tmp, dst)
+        return True
+    except Exception:  # unreadable or unusual image: skip its preview, never abort the scan
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        return False
+
+
+def existing_thumb_keys(items: list, thumb_dir: Path) -> set:
+    """Keys of the screenshots that already have an up-to-date preview image."""
+    return {it["key"] for it in items if thumb_fresh(it["full"], thumb_dir / f"{it['key']}.jpg")}
+
+
+def ensure_thumbs(items: list, thumb_dir: Path) -> None:
+    """Create any missing previews for the given screenshots, printing progress."""
+    Image = _pillow()
+    made = skipped = failed = 0
+    total = len(items)
+    for i, it in enumerate(items, 1):
+        dst = thumb_dir / f"{it['key']}.jpg"
+        if thumb_fresh(it["full"], dst):
+            skipped += 1
+            continue
+        if make_thumb(it["full"], dst, Image):
+            made += 1
+        else:
+            failed += 1
+        if (made + failed) % 25 == 0:
+            print(f"\r  building previews {i}/{total} ...", end="", flush=True)
+    print(f"\r  previews: {made} new, {skipped} already cached, {failed} failed" + " " * 20)
+# ==============================================================================
+# HTML shell
+# ==============================================================================
+
+def _svg(size: int, body: str, sw: str = "2.1", extra: str = "") -> str:
+    """Wrap icon path data in a standard 24x24 stroked <svg> element."""
+    return (
+        f"<svg width='{size}' height='{size}' viewBox='0 0 24 24' fill='none' stroke='currentColor' "
+        f"stroke-width='{sw}' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true' {extra}>{body}</svg>"
+    )
+
+
+ICONS = {
+    "ICO_X": _svg(15, "<line x1='18' y1='6' x2='6' y2='18'/><line x1='6' y1='6' x2='18' y2='18'/>", "2.3"),
+    "ICO_LAPTOP": _svg(14, "<path d='M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z'/>"),
+    "ICO_HDD": _svg(14, "<rect x='2' y='6' width='20' height='12' rx='2'/><circle cx='18' cy='12' r='1'/><line x1='6' y1='12' x2='13' y2='12'/>"),
+    "ICO_FILTER": _svg(16, "<polygon points='22 3 2 3 10 12.5 10 19 14 21 14 12.5 22 3'/>"),
+    "ICO_IM": _svg(16, "<rect x='3' y='3' width='8' height='8' rx='1.5'/><rect x='13' y='3' width='8' height='8' rx='1.5'/><rect x='3' y='13' width='8' height='8' rx='1.5'/><rect x='13' y='13' width='8' height='8' rx='1.5'/>"),
+    "ICO_EYE": _svg(16, "<path d='M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z'/><circle cx='12' cy='12' r='3'/>"),
+    "ICO_INFO": _svg(16, "<circle cx='12' cy='12' r='10'/><line x1='12' y1='16' x2='12' y2='12'/><line x1='12' y1='8' x2='12.01' y2='8'/>"),
+    "ICO_SL": _svg(17, "<line x1='4' y1='6' x2='20' y2='6'/><line x1='4' y1='12' x2='20' y2='12'/><line x1='4' y1='18' x2='20' y2='18'/><circle cx='9' cy='6' r='2' fill='#090d16'/><circle cx='15' cy='12' r='2' fill='#090d16'/><circle cx='8' cy='18' r='2' fill='#090d16'/>"),
+    "ICO_FS": _svg(15, "<polyline points='15 3 21 3 21 9'/><polyline points='9 21 3 21 3 15'/><line x1='21' y1='3' x2='14' y2='10'/><line x1='3' y1='21' x2='10' y2='14'/>", "2.3"),
+    "ICO_UP": _svg(18, "<line x1='12' y1='19' x2='12' y2='5'/><polyline points='5 12 12 5 19 12'/>", "2.4"),
+    "ICO_CAL": _svg(15, "<rect x='3' y='5' width='18' height='16' rx='2.5'/><line x1='3' y1='10' x2='21' y2='10'/><line x1='8' y1='3' x2='8' y2='7'/><line x1='16' y1='3' x2='16' y2='7'/>", "2"),
+    "ICO_REFRESH": _svg(13, "<polyline points='23 4 23 10 17 10'/><path d='M20.5 15a9 9 0 1 1-2.1-9.4L23 10'/>"),
+    "ICO_THEME": _svg(17, "<path d='M12 3a9 9 0 1 0 0 18c1.1 0 1.7-.8 1.7-1.7 0-.5-.3-.9-.5-1.3-.3-.4-.5-.8-.5-1.3 0-.9.7-1.6 1.6-1.6H17a4 4 0 0 0 4-4c0-4-4.1-8.1-9-8.1z'/><circle cx='7.6' cy='11.2' r='1.15' fill='currentColor'/><circle cx='10.6' cy='7.2' r='1.15' fill='currentColor'/><circle cx='15.4' cy='7.2' r='1.15' fill='currentColor'/>"),
+    "ICO_PLAY": _svg(13, "<polygon points='6 4 20 12 6 20 6 4' fill='currentColor'/>"),
+}
+
+CRYSTAL_MARK = (
+    "<svg width='34' height='34' viewBox='0 0 48 48' aria-hidden='true'>"
+    "<defs>"
+    "<linearGradient id='cgA' x1='0' y1='0' x2='1' y2='1'><stop offset='0' stop-color='#fff4d9'/><stop offset='.55' stop-color='#e0bd7a'/><stop offset='1' stop-color='#b98f4a'/></linearGradient>"
+    "<linearGradient id='cgB' x1='.2' y1='0' x2='.8' y2='1'><stop offset='0' stop-color='#d8f3ff'/><stop offset='.5' stop-color='#6cc8f0'/><stop offset='1' stop-color='#2a6fa3'/></linearGradient>"
+    "</defs>"
+    "<polygon points='24,3 36,17 24,45 12,17' fill='url(#cgB)'/>"
+    "<polygon points='24,3 36,17 24,24' fill='#fff' opacity='.38'/>"
+    "<polygon points='24,3 12,17 24,24' fill='#fff' opacity='.16'/>"
+    "<polygon points='12,17 24,24 24,45' fill='#06263f' opacity='.38'/>"
+    "<polygon points='36,17 24,24 24,45' fill='#06263f' opacity='.12'/>"
+    "<polygon points='24,3 36,17 24,45 12,17' fill='none' stroke='url(#cgA)' stroke-width='1.7' stroke-linejoin='round'/>"
+    "<path d='M12 17H36M24 3V45' stroke='url(#cgA)' stroke-width='.8' opacity='.7'/>"
+    "</svg>"
+)
+
+FAVICON_SVG = (
+    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'>"
+    "<defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop offset='0' stop-color='#f6deaa'/><stop offset='1' stop-color='#6cc8f0'/></linearGradient></defs>"
+    "<polygon points='16,2 26,12 21,30 11,30 6,12' fill='url(#g)' stroke='#b98f4a' stroke-width='1.2' stroke-linejoin='round'/></svg>"
+)
+
+# (left %, size px, duration s, delay s, drift px, gold?)
+_MOTES = [
+    (6, 3, 19, -2, 30, 0), (13, 2, 24, -11, -22, 1), (21, 3, 21, -6, 26, 0), (29, 2, 27, -16, -18, 0),
+    (37, 4, 23, -9, 34, 1), (45, 2, 26, -3, -30, 0), (53, 3, 20, -14, 22, 0), (61, 2, 25, -7, -26, 1),
+    (69, 3, 22, -18, 28, 0), (76, 2, 28, -5, -20, 0), (83, 4, 24, -12, 32, 1), (90, 2, 21, -8, -24, 0),
+    (95, 3, 26, -20, 18, 0), (50, 2, 30, -24, -34, 1),
+]
+
+
+def _motes_html() -> str:
+    """The slowly drifting light specks in the page header, as HTML."""
+    return "".join(
+        f"<i class='{'g' if g else ''}' style='--x:{x}%;--s:{s}px;--d:{d}s;--dl:{dl}s;--dx:{dx}px'></i>"
+        for x, s, d, dl, dx, g in _MOTES
+    )
+
+
+def _theme_chips_html() -> str:
+    """One clickable chip per theme for the theme picker."""
+    chips = []
+    for tid, label, _meta in THEME_LIST:
+        chips.append(
+            f"<button type='button' class='tchip' data-t='{tid}' aria-pressed='false' onclick=\"pickTheme('{tid}',event)\">"
+            f"<span class='tc-win' data-theme='{tid}'><i class='tc-t1'></i><i class='tc-t2'></i>"
+            f"<i class='tc-l1'></i><i class='tc-l2'></i><i class='tc-b'></i></span>"
+            f"<span class='tc-name'>{html.escape(label)}</span></button>"
+        )
+    return "".join(chips)
+
+
+def _dp(k: str, label: str, extra: str = "") -> str:
+    """Markup for one custom date-picker field (the From / To dates in Filter & Sort)."""
+    return (
+        f"<div class='dp{extra}' id='dp-{k}'>"
+        f"<span class='dp-lbl'>{label}</span>"
+        f"<input id='f{k}' type='hidden' value=''>"
+        f"<button type='button' class='dp-btn' id='dp-{k}-btn' onclick=\"dpToggle('{k}')\">{ICONS['ICO_CAL']}<span id='dp-{k}-txt' class='dp-txt'>Any date</span></button>"
+        f"<div class='dp-pop hid' id='dp-{k}-pop' onclick='event.stopPropagation()'></div>"
+        f"</div>"
+    )
+
+
+_TOKEN = re.compile(r"__([A-Z0-9_]+)__")
+
+
+def _fill(template: str, mapping: dict[str, str]) -> str:
+    """Single-pass token replacement: inserted text is never re-scanned."""
+    return _TOKEN.sub(lambda m: mapping.get(m.group(1), m.group(0)), template)
+
+
+def _js_json(obj) -> str:
+    """JSON that is safe inside a <script> element (no raw '<' ever)."""
+    return json.dumps(obj, ensure_ascii=True, separators=(",", ":")).replace("<", "\\u003c")
+
+
+def build_viewer_html(
+    local_folder: Path | None,
+    local_items: list,
+    backup_folder: Path | None,
+    backup_items: list,
+    is_served: bool = False,
+    thumb_keys: set | None = None,
+    thumb_dir_name: str = "",
+) -> str:
+    """Assemble the whole viewer page: fills the HTML template with the scanned screenshots, settings, patch timeline, logos and this script's source."""
+    keys = thumb_keys or set()
+    raw = []
+    locator = _PatchLocator() if SHOW_PATCHES else None
+    used_exp: set = set()   # expansions that appear in your screenshots (only their logos are embedded)
+    for src_idx, items in ((0, local_items), (1, backup_items)):
+        for it in items:
+            row = [it["key"], it["rel"], it["ts"], src_idx]
+            flags = (1 if it["key"] in keys else 0) | (2 if it.get("ftime") else 0)  # 1 = preview exists, 2 = date from file
+            pidx = locator.index(it["ts"]) if locator else -1                          # row in PATCH_TABLE
+            if flags or pidx >= 0:
+                row.append(flags)
+            if pidx >= 0:
+                row.append(pidx)
+                used_exp.add(PATCH_TABLE[pidx][2])
+            raw.append(row)
+
+    meta = {
+        "local": {"folder": str(local_folder) if local_folder else "", "count": len(local_items), "days": day_count(local_items)},
+        "backup": {
+            "folder": str(backup_folder) if backup_folder else "",
+            "count": len(backup_items),
+            "days": day_count(backup_items),
+        },
+    }
+    prefixes = [folder_uri_prefix(local_folder), folder_uri_prefix(backup_folder)]
+
+    sp = _script_path()
+    script_info = {
+        "name": sp.name if sp else "",
+        "stem": _unversioned(sp.stem) if sp else "ffxiv_screenshot_viewer",
+        "version": __version__,
+    }
+    py = "python" if os.name == "nt" else "python3"   # macOS / Linux have no plain `python`
+    cmd = f'{py} "{sp}" --serve' if sp else f"{py} ffxiv_screenshot_viewer.py --serve"
+    cmd_shown = f'{py} "{mask_path(str(sp))}" --serve' if sp else cmd
+
+    head_js = (
+        "'use strict';"
+        f"const RAW={_js_json(raw)};"
+        f"const PATCHES={_js_json(patch_rows_for_js() if SHOW_PATCHES else [])};"
+        f"const XLOGOS={_js_json(logos_for_js(used_exp))};"
+        f"const META={_js_json(meta)};"
+        f"const LABELS={_js_json([LABEL_LOCAL, LABEL_BACKUP])};"
+        f"const PFX={_js_json(prefixes)};"
+        f"const IS_SERVED={'true' if is_served else 'false'};"
+        f"const THUMB_DIR={_js_json(urllib.parse.quote(thumb_dir_name))};"
+        f"const SCRIPT_INFO={_js_json(script_info)};"
+        f"const THEMES_META={_js_json(THEME_LIST)};"
+        f"const PY_SRC={_js_json(get_script_source())};\n"
+    )
+    # Served mode: the path modal gets "Apply Now" and hides the --serve hint.
+    extra_js = ""
+    if is_served:
+        extra_js = "document.getElementById('papply').classList.remove('hid');\n"
+
+    mapping = {
+        "TITLE": html.escape(PAGE_TITLE),
+        "FAVICON": "data:image/svg+xml," + urllib.parse.quote(FAVICON_SVG),
+        "CSS": CSS.strip(),
+        "JS": head_js + extra_js + JS.strip(),
+        "MOTES": _motes_html(),
+        "CRYSTAL": CRYSTAL_MARK,
+        "BRAND_EYEBROW": html.escape(BRAND_EYEBROW),
+        "BRAND_TITLE": html.escape(BRAND_TITLE),
+        "BRAND_SUB_HTML": (f"<div class='brand-sub'>{html.escape(BRAND_SUB)}</div>" if BRAND_SUB.strip() else ""),
+        "VERSION": html.escape(__version__),
+        "RELEASE_DATE": html.escape(RELEASE_DATE),
+        "CREDIT_AUTHOR": html.escape(CREDIT_AUTHOR),
+        "CREDIT_SERVER": html.escape(CREDIT_SERVER),
+        "LOCAL_COUNT": str(len(local_items)),
+        "LOCAL_DAYS": str(meta["local"]["days"]),
+        "BACKUP_COUNT": str(len(backup_items)),
+        "LOCAL_FOLDER": html.escape(mask_path(str(local_folder))) if local_folder else "No folder set yet",
+        "LABEL_LOCAL": html.escape(LABEL_LOCAL),
+        "LABEL_BACKUP": html.escape(LABEL_BACKUP),
+        "BACKUP_FOLDER": html.escape(mask_path(str(backup_folder))) if backup_folder else "Not set / not connected",
+        "GEN": html.escape(datetime.now().strftime("%b %d, %Y \u00b7 %H:%M")),
+        "DP_FROM": _dp("from", "From date"),
+        "DP_TO": _dp("to", "To date", " right"),
+        "SCRIPT_CMD": html.escape(cmd_shown),
+        "SCRIPT_CMD_FULL": html.escape(cmd),
+        "FONT_FACE": FONT_FACE_CSS,
+        "CMD_CLASS": "hid" if is_served else "",
+        "THEME_IDS": _js_json([t[0] for t in THEME_LIST]),
+        "THEME_CHIPS": _theme_chips_html(),
+    }
+    mapping.update(ICONS)
+    return _fill(HTML_TEMPLATE, mapping)
+
+
+# ==============================================================================
+# Live server (--serve)
+# ==============================================================================
+
+def _write_atomic(path: Path, text: str) -> None:
+    """Write a file via a temporary name and rename it, so a crash never leaves a half-written page."""
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+class _QuietServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def handle_error(self, request, client_address):  # aborted lazy-loads are normal; stay silent
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ConnectionError, TimeoutError)):
+            return
+        super().handle_error(request, client_address)
+
+
+def run_server(local_folder, backup_folder, local_items, backup_items, out_path, port, open_browser, thumb_dir):
+    """Live mode (--serve): a local-only web server that serves the page and adds the folder picker, Apply Now, rescan and copy-image features."""
+    lock = threading.Lock()
+    gen_sem = threading.Semaphore(2)  # at most 2 previews generated at once: gentle on old CPUs
+    dialog_queue: queue.Queue = queue.Queue()
+    dialog_busy = threading.Event()
+    state = {
+        "local_folder": local_folder, "backup_folder": backup_folder,
+        "local_items": local_items, "backup_items": backup_items,
+        "lookup": {}, "html": b"",
+    }
+
+    def rebuild():
+        everything = state["local_items"] + state["backup_items"]
+        state["lookup"] = {it["key"]: it["full"] for it in everything}
+        # With Pillow installed every card gets an on-demand preview; otherwise only already-cached ones.
+        keys = set(state["lookup"]) if _pillow() else existing_thumb_keys(everything, thumb_dir)
+        state["html"] = build_viewer_html(
+            state["local_folder"], state["local_items"], state["backup_folder"], state["backup_items"],
+            is_served=True, thumb_keys=keys, thumb_dir_name=thumb_dir.name,
+        ).encode("utf-8")
+
+    rebuild()
+
+    httpd = None
+    chosen_port = port
+    for candidate in range(port, port + 20):
+        try:
+            httpd = _QuietServer(("127.0.0.1", candidate), None)  # handler assigned below
+            chosen_port = candidate
+            break
+        except OSError:
+            continue
+    if httpd is None:
+        print(f"  ! Could not open a local port in {port}-{port + 19}. Close the other viewer and try again.")
+        return
+    allowed_hosts = {f"127.0.0.1:{chosen_port}", f"localhost:{chosen_port}"}
+    allowed_origins = {f"http://{h}" for h in allowed_hosts}
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"  # keep-alive: much faster for hundreds of thumbnails
+
+        def log_message(self, fmt, *args):
+            pass
+
+        def _send(self, code: int, body: bytes = b"", ctype: str = "text/plain; charset=utf-8", extra: dict | None = None):
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            for k, v in (extra or {}).items():
+                self.send_header(k, v)
+            self.end_headers()
+            if body and self.command != "HEAD":
+                self.wfile.write(body)
+
+        def _json(self, code: int, payload: dict):
+            self._send(code, json.dumps(payload).encode("utf-8"), "application/json; charset=utf-8", {"Cache-Control": "no-store"})
+
+        def _host_ok(self) -> bool:
+            return self.headers.get("Host", "").lower() in allowed_hosts
+
+        def do_GET(self):
+            if not self._host_ok():
+                self._send(403, b"Forbidden")
+                return
+            path = urllib.parse.urlparse(self.path).path
+            if path in ("/", f"/{out_path.name}"):
+                with lock:
+                    body = state["html"]
+                self._send(200, body, "text/html; charset=utf-8", {"Cache-Control": "no-store"})
+                return
+            if path.startswith("/img/"):
+                with lock:
+                    img = state["lookup"].get(path[5:])
+                if not img:
+                    self._send(404, b"Not found")
+                    return
+                try:
+                    st = img.stat()
+                    etag = f'W/"{st.st_size:x}-{int(st.st_mtime):x}"'
+                    if self.headers.get("If-None-Match") == etag:
+                        self._send(304, b"", "text/plain", {"ETag": etag})
+                        return
+                    ctype = mimetypes.guess_type(str(img))[0] or "application/octet-stream"
+                    with open(img, "rb") as fh:
+                        self.send_response(200)
+                        self.send_header("Content-Type", ctype)
+                        self.send_header("Content-Length", str(st.st_size))
+                        self.send_header("ETag", etag)
+                        self.send_header("Cache-Control", "private, max-age=86400")
+                        self.end_headers()
+                        shutil.copyfileobj(fh, self.wfile, 256 * 1024)
+                except OSError:
+                    self._send(404, b"Not found")
+                return
+            if path.startswith("/thumb/"):
+                key = path[7:]
+                with lock:
+                    src = state["lookup"].get(key)
+                if not src:
+                    self._send(404, b"Not found")
+                    return
+                dst = thumb_dir / f"{key}.jpg"
+                try:
+                    if not thumb_fresh(src, dst):
+                        with gen_sem:
+                            if not thumb_fresh(src, dst) and not make_thumb(src, dst):
+                                self._send(404, b"No preview")
+                                return
+                    st = dst.stat()
+                    etag = f'W/"{st.st_size:x}-{int(st.st_mtime):x}"'
+                    if self.headers.get("If-None-Match") == etag:
+                        self._send(304, b"", "text/plain", {"ETag": etag})
+                        return
+                    with open(dst, "rb") as fh:
+                        self.send_response(200)
+                        self.send_header("Content-Type", "image/jpeg")
+                        self.send_header("Content-Length", str(st.st_size))
+                        self.send_header("ETag", etag)
+                        self.send_header("Cache-Control", "private, max-age=86400")
+                        self.end_headers()
+                        shutil.copyfileobj(fh, self.wfile, 256 * 1024)
+                except OSError:
+                    self._send(404, b"Not found")
+                return
+            self._send(404, b"Not found")
+
+        def do_POST(self):
+            # Anti-CSRF / DNS-rebinding: right Host, same Origin, and a header no foreign page can send.
+            origin = self.headers.get("Origin")
+            if not self._host_ok() or (origin and origin not in allowed_origins) or self.headers.get("X-Viewer") != "1":
+                self._json(403, {"ok": False, "error": "Forbidden"})
+                return
+            path = urllib.parse.urlparse(self.path).path
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8") or "{}") if length else {}
+            except Exception as exc:
+                self._json(400, {"ok": False, "error": f"Invalid request: {exc}"})
+                return
+
+            if path == "/api/browse":
+                if dialog_busy.is_set():
+                    self._json(200, {"ok": False, "error": "A folder dialog is already open - check your taskbar."})
+                    return
+                reply: queue.Queue = queue.Queue(maxsize=1)
+                dialog_queue.put((str(body.get("initial") or ""), reply))
+                try:
+                    folder, err = reply.get(timeout=300)
+                except queue.Empty:
+                    folder, err = "", "The folder dialog timed out."
+                self._json(200, {"ok": bool(folder), "folder": folder, "error": err})
+                return
+
+            if path == "/api/rescan":
+                with lock:
+                    lf, bf = state["local_folder"], state["backup_folder"]
+                li, bi = scan_screenshots(lf, "local", (thumb_dir,)), scan_screenshots(bf, "backup", (thumb_dir,))
+                with lock:
+                    state["local_items"], state["backup_items"] = li, bi
+                    rebuild()
+                self._json(200, {"ok": True, "local": len(li), "backup": len(bi)})
+                return
+
+            if path == "/api/set-folder":
+                slot = body.get("slot")
+                folder_str = _clean(str(body.get("folder") or ""))
+                if slot not in ("local", "backup"):
+                    self._json(400, {"ok": False, "error": "Invalid folder target."})
+                    return
+                if not folder_str:
+                    self._json(400, {"ok": False, "error": "The folder path is empty."})
+                    return
+                target = _as_path(folder_str)
+                if not _is_dir(target):
+                    self._json(200, {"ok": False, "error": f"That folder does not exist: {folder_str}"})
+                    return
+                target = _resolve(target)
+                items = scan_screenshots(target, slot, (thumb_dir,))
+                with lock:
+                    if slot == "local":
+                        state["local_folder"], state["local_items"] = target, items
+                    else:
+                        state["backup_folder"], state["backup_items"] = target, items
+                    rebuild()
+                    cur_l = str(state["local_folder"]) if state["local_folder"] else ""
+                    cur_b = str(state["backup_folder"]) if state["backup_folder"] else ""
+                saved = False
+                sp = _script_path()
+                if sp is not None:
+                    try:
+                        src = sp.read_text(encoding="utf-8-sig")
+                        new_src, ok = apply_dir_placeholders(src, cur_l if slot == "local" else "", cur_b if slot == "backup" else "")
+                        if ok and new_src != src:
+                            _write_atomic(sp, new_src)
+                        saved = ok
+                    except OSError:
+                        saved = False
+                self._json(200, {"ok": True, "count": len(items), "saved": saved})
+                return
+
+            self._json(404, {"ok": False, "error": "Not found"})
+
+    httpd.RequestHandlerClass = Handler
+    url = f"http://127.0.0.1:{chosen_port}/"
+    print(f"Serving viewer              : {url}   (Ctrl+C to stop)")
+    thread = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.2}, daemon=True)
+    thread.start()
+    if open_browser:
+        try:
+            webbrowser.open(url)
+        except Exception:  # no usable browser: the page can still be opened by hand
+            pass
+    try:
+        # Native dialogs must run on the main thread, so the main thread serves them.
+        while thread.is_alive():
+            try:
+                initial, reply = dialog_queue.get(timeout=0.25)
+            except queue.Empty:
+                continue
+            dialog_busy.set()
+            try:
+                result = open_native_folder_dialog(initial)
+            except Exception as exc:
+                result = ("", f"Folder dialog failed: {exc}")
+            finally:
+                dialog_busy.clear()
+            try:
+                reply.put_nowait(result)
+            except queue.Full:
+                pass
+    except KeyboardInterrupt:
+        print("\nStopped.")
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+# ==============================================================================
+# main
+# ==============================================================================
+
+def _own_console() -> bool:
+    """True when this script was launched by double-clicking it in Windows Explorer.
+
+    Looks at the real parent process (Explorer, directly or through the `py` launcher), so running
+    it from a terminal is never mistaken for a double-click. Any problem -> False (safe default).
+    """
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _PE(ctypes.Structure):
+            _fields_ = [
+                ("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
+                ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+                ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", ctypes.c_long), ("dwFlags", wintypes.DWORD),
+                ("szExeFile", ctypes.c_wchar * 260),
+            ]
+
+        k32 = ctypes.windll.kernel32
+        k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+        k32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PE)]
+        k32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PE)]
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        snap = k32.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
+        if not snap or snap == wintypes.HANDLE(-1).value:
+            return False
+        procs: dict[int, tuple[int, str]] = {}
+        try:
+            entry = _PE()
+            entry.dwSize = ctypes.sizeof(_PE)
+            ok = k32.Process32FirstW(snap, ctypes.byref(entry))
+            while ok:
+                procs[entry.th32ProcessID] = (entry.th32ParentProcessID, entry.szExeFile.lower())
+                ok = k32.Process32NextW(snap, ctypes.byref(entry))
+        finally:
+            k32.CloseHandle(snap)
+        pid = os.getpid()
+        for _ in range(4):
+            parent = procs.get(pid, (0, ""))[0]
+            name = procs.get(parent, (0, ""))[1]
+            if name == "explorer.exe":
+                return True
+            if name in ("py.exe", "pyw.exe", "python.exe", "pythonw.exe"):  # launcher / venv shim: look one level up
+                pid = parent
+                continue
+            return False
+        return False
+    except Exception:  # could not inspect the process list: assume it was started from a terminal
+        return False
+
+
+def pick_output_path(notes: list[str]) -> Path | None:
+    """First writable place for the generated page: the preferred path, then next to the script, the home folder, or the temp folder."""
+    name = output_name()
+    first = resolve_output_path()
+    sp = _script_path()
+    candidates = [first]
+    for base in ((sp.parent if sp else Path.cwd()), Path.home(), Path(tempfile.gettempdir())):
+        c = base / name
+        if c not in candidates:
+            candidates.append(c)
+    for c in candidates:
+        try:
+            c.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=str(c.parent), prefix=".ffxiv_"):
+                pass
+            if c != first:
+                notes.append(f"Could not write to {first.parent}; using {c.parent} instead.")
+            return c
+        except OSError:
+            continue
+    return None
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Command-line entry point: reads the options, finds the folders, scans, builds the page and opens it (or starts live mode). Returns an exit code."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="replace")
+        except Exception:  # output stream cannot change its error mode: harmless
+            pass
+
+    ap = argparse.ArgumentParser(description="Build the FFXIV screenshot viewer (standalone HTML).")
+    ap.add_argument("local", nargs="?", help="main screenshot folder (overrides SCREENSHOT_DIR)")
+    ap.add_argument("backup", nargs="?", help="backup folder, e.g. on an external drive (overrides BACKUP_SCREENSHOT_DIR)")
+    ap.add_argument("--serve", action="store_true", help="serve the viewer locally (native folder picker, Apply Now, Rescan)")
+    ap.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"port for --serve (default {DEFAULT_PORT})")
+    ap.add_argument("--no-open", action="store_true", help="do not open the browser automatically")
+    ap.add_argument("--open", action="store_true", help="open the generated HTML in your browser")
+    ap.add_argument("--thumbs", action="store_true", help="build small preview images (needs Pillow): much lighter on old computers")
+    ap.add_argument("--no-subfolders", action="store_true", help="only scan the folder itself, not its sub-folders")
+    ap.add_argument("--version", action="version", version=f"FFXIV Screenshot Viewer {__version__} ({RELEASE_DATE})")
+    args = ap.parse_args(argv)
+    if args.no_subfolders:
+        global SCAN_SUBFOLDERS
+        SCAN_SUBFOLDERS = False
+    double_clicked = _own_console()
+
+    notes: list[str] = []
+    local_folder = resolve_screenshot_dir(args.local, notes)
+    backup_folder = resolve_backup_dir(local_folder, args.backup, notes)
+    out_path = pick_output_path(notes)
+    if out_path is None:
+        print("  ! Could not write the viewer anywhere. Set OUTPUT_HTML to a writable folder.")
+        return 1
+    thumb_dir = out_path.with_name(_unversioned(out_path.stem) + "_thumbs")
+    local_items = scan_screenshots(local_folder, "local", (thumb_dir,))
+    backup_items = scan_screenshots(backup_folder, "backup", (thumb_dir,))
+    everything = local_items + backup_items
+
+    if args.thumbs:
+        if _pillow() is None:
+            notes.append("--thumbs needs the Pillow package:  python -m pip install pillow   (continuing without previews)")
+        else:
+            ensure_thumbs(everything, thumb_dir)
+    cached = existing_thumb_keys(everything, thumb_dir)
+
+    html_out = build_viewer_html(local_folder, local_items, backup_folder, backup_items,
+                                 thumb_keys=cached, thumb_dir_name=thumb_dir.name)
+    try:
+        _write_atomic(out_path, html_out)
+    except OSError as exc:
+        print(f"  ! Could not write {out_path}: {exc}")
+        return 1
+
+    for n in notes:
+        print(f"  ! {n}")
+    print(f"FFXIV Screenshot Viewer v{__version__}")
+    print(f"{LABEL_LOCAL:<28}: {local_folder or 'Not set'} ({len(local_items)} images)")
+    print(f"{LABEL_BACKUP:<28}: {backup_folder or 'Not set / not connected'} ({len(backup_items)} images)")
+    print(f"{'Viewer written to':<28}: {out_path}")
+    if cached:
+        print(f"{'Preview images':<28}: {len(cached)} cached in {thumb_dir.name}")
+
+    if args.serve:
+        run_server(local_folder, backup_folder, local_items, backup_items, out_path, args.port, not args.no_open, thumb_dir)
+    elif (args.open or double_clicked) and not args.no_open:
+        try:
+            webbrowser.open(out_path.as_uri())
+        except Exception:  # no usable browser: the page can still be opened by hand
+            pass
+    return 0
+
+
+def _entry() -> None:
+    """Run main() and always report errors; when double-clicked on Windows, wait for Enter so the window does not vanish."""
+    code = 0
+    try:
+        code = main()
+    except SystemExit as exc:
+        code = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
+    except KeyboardInterrupt:
+        code = 0
+    except Exception:
+        traceback.print_exc()
+        code = 1
+    if _own_console():  # double-clicked: keep the window open so messages can be read
+        try:
+            input("\nPress Enter to close...")
+        except Exception:  # no console to wait on (for example no stdin): just exit
+            pass
+    sys.exit(code)
+
+
+# ##############################################################################
+#  EMBEDDED DATA AND PAGE TEMPLATES
+#  Everything above this line is code. Everything below is data that the code uses
+#  when it builds the page: the patch timeline, expansion logos, the stylesheet,
+#  the display font, the page's JavaScript and the HTML skeleton. No program logic
+#  lives down here, so it is safe to scroll past.
+# ##############################################################################
 
 PATCH_TABLE = (
     ('1.X', '2010-03-11', 'Legacy', 'The Original Release', 0),
@@ -636,88 +2482,6 @@ PATCH_TABLE = (
     ('8.0', '2027-02-19', 'Evercold', 'Evercold', 1),
 )
 
-
-def _hhmm_ms(text: str, default: int) -> int:
-    m = re.match(r"^\s*(\d{1,2}):(\d{2})\s*$", text or "")
-    if m and int(m.group(1)) < 24 and int(m.group(2)) < 60:
-        return (int(m.group(1)) * 60 + int(m.group(2))) * 60_000
-    return default
-
-
-def _is_uk_summer_time(year: int, month: int, day: int) -> bool:
-    """British Summer Time: from the last Sunday of March to the last Sunday of October (clocks change at 01:00 GMT)."""
-    def last_sunday(m: int) -> date:
-        last = date(year, m, 31)
-        return last - timedelta(days=(last.weekday() + 1) % 7)
-    return last_sunday(3) <= date(year, month, day) < last_sunday(10)
-
-
-def _tz_setting():
-    """SCREENSHOT_TIMEZONE -> ('system', None) | ('fixed', offset_ms) | ('zone', ZoneInfo)."""
-    raw = (SCREENSHOT_TIMEZONE or "").strip()
-    if not raw or raw.lower() in ("local", "system", "auto"):
-        return "system", None
-    if raw.upper() in ("UTC", "GMT", "Z"):
-        return "fixed", 0
-    m = re.match(r"^(?:UTC|GMT)?\s*([+-])(\d{1,2})(?::?(\d{2}))?$", raw, re.IGNORECASE)
-    if m:
-        off = (int(m.group(2)) * 60 + int(m.group(3) or 0)) * 60_000
-        return "fixed", (off if m.group(1) == "+" else -off)
-    try:
-        from zoneinfo import ZoneInfo  # Python 3.9+
-        return "zone", ZoneInfo(raw)
-    except Exception:
-        print(f"  ! Unknown SCREENSHOT_TIMEZONE {raw!r}; using this computer's timezone instead.")
-        return "system", None
-
-
-class _PatchLocator:
-    """Finds the patch that was live for a screenshot time. Screenshot times are pseudo-UTC wall-clock
-    values (see _mk_ts), so they are first turned into real GMT, then compared with the release times."""
-
-    def __init__(self) -> None:
-        self.mode, self.tz = _tz_setting()
-        uk_ms = _hhmm_ms(PATCH_LIVE_TIME_UK, 10 * 3_600_000)
-        self.live = []
-        for _patch, day, _exp, _name, _early in PATCH_TABLE:
-            y, mo, d = (int(x) for x in day.split("-"))
-            summer = 3_600_000 if _is_uk_summer_time(y, mo, d) else 0   # UK clock is one hour ahead of GMT
-            self.live.append(_mk_ts(y, mo, d, 0, 0, 0) + uk_ms - summer)
-        self._off: dict[int, int] = {}      # offset (ms) from wall clock to GMT, cached per hour
-
-    def _offset(self, ts: int) -> int:
-        if self.mode == "fixed":
-            return -self.tz
-        hour = ts // 3_600_000
-        off = self._off.get(hour)
-        if off is None:
-            try:
-                naive = datetime.fromtimestamp(hour * 3600, timezone.utc).replace(tzinfo=None)
-                aware = naive.replace(tzinfo=self.tz) if self.mode == "zone" else naive.astimezone()
-                off = int(aware.timestamp()) * 1000 - hour * 3_600_000
-            except (OverflowError, OSError, ValueError):
-                off = 0
-            self._off[hour] = off
-        return off
-
-    def index(self, ts: int) -> int:
-        """Row in PATCH_TABLE, or -1 (no timestamp, or before A Realm Reborn early access)."""
-        if not ts:
-            return -1
-        utc = ts + self._offset(ts)
-        i = bisect.bisect_right(self.live, utc) - 1
-        return i
-
-
-def patch_rows_for_js() -> list:
-    return [[p, exp, name, d] for p, d, exp, name, _ea in PATCH_TABLE]
-
-
-# ==============================================================================
-# Expansion logos  (shown next to the patch name in the full-size viewer)
-# Official FINAL FANTASY XIV expansion logos, (c) SQUARE ENIX CO., LTD. All Rights Reserved.
-# Embedded here as small WebP images so the viewer stays one offline file. Unofficial fan use.
-# ==============================================================================
 
 _LOGOS_B64 = {
     'A Realm Reborn': (
@@ -2199,345 +3963,6 @@ _LOGOS_B64 = {
 }
 
 
-def logos_for_js(used: set) -> dict:
-    """Expansion name -> data: URI, only for the expansions that actually appear in your screenshots."""
-    return {n: "data:image/webp;base64," + b for n, b in _LOGOS_B64.items() if n in used}
-
-
-# ==============================================================================
-# Scanning
-# ==============================================================================
-
-def _mk_ts(year: int, month: int, day: int, hour: int, minute: int, second: int, ms: int = 0) -> int:
-    """Wall-clock fields -> pseudo-UTC epoch ms (0 when invalid). The clock values are kept as written,
-    so the viewer shows what the file name says whatever your timezone is."""
-    if not (2000 <= year <= 2100):
-        return 0
-    try:
-        dt = datetime(year, month, day, hour, minute, second, 0, tzinfo=timezone.utc)
-        return int(dt.timestamp()) * 1000 + ms
-    except (ValueError, OverflowError, OSError):
-        return 0
-
-
-def classify_name(filename: str):
-    """-> (kind, data).  kind: 'skip' (not an image) | 'ffxiv' (strong, data=ts) | 'exact' (data=ts)
-    | 'dmy' (data=(a,b,year,H,M,S), day/month order unknown yet) | 'none'."""
-    stem, ext = os.path.splitext(filename)
-    if ext.lower() not in IMAGE_EXTS:
-        return "skip", None
-    m = _STEM_FFXIV.match(stem)
-    if m:
-        d, mo, y, h, mi, sec, ms = (int(x) for x in m.groups())
-        ts = _mk_ts(y, mo, d, h, mi, sec, ms)
-        return ("ffxiv", ts) if ts else ("none", None)
-    m = _STEM_MAC.match(stem)
-    if m:
-        y, mo, d, h, mi, sec = (int(x) for x in m.groups())
-        ts = _mk_ts(y, mo, d, h, mi, sec)
-        return ("ffxiv", ts) if ts else ("none", None)
-    m = _STEM_ISO.match(stem)
-    if m:
-        y, mo, d, h, mi, sec = (int(x) for x in m.groups())
-        ts = _mk_ts(y, mo, d, h, mi, sec)
-        return ("exact", ts) if ts else ("none", None)
-    m = _STEM_DMY.match(stem)
-    if m:
-        a, b, y, h, mi, sec = (int(x) for x in m.groups())
-        if _mk_ts(y, b, a, h, mi, sec) or _mk_ts(y, a, b, h, mi, sec):  # valid in at least one reading
-            return "dmy", (a, b, y, h, mi, sec)
-    return "none", None
-
-
-def parse_ffxiv_timestamp(filename: str) -> int:
-    """Timestamp (ms) for a FFXIV-style file name, 0 otherwise. Kept for compatibility."""
-    kind, data = classify_name(filename)
-    return data if kind == "ffxiv" else 0
-
-
-def _decide_day_first(cands: list) -> bool:
-    """Is 'NN_NN_YYYY' day-first (True) or month-first (False) in this folder?
-    Evidence: a value above 12 settles it (strong), file dates break the rest (weak); default day-first."""
-    dmy = mdy = 0
-    for (a, b, y, _h, _mi, _s), mtime in cands:
-        if a > 12 and b <= 12:
-            dmy += 3
-        elif b > 12 and a <= 12:
-            mdy += 3
-        elif a != b and mtime:
-            try:
-                taken = datetime.fromtimestamp(mtime).date()
-                for is_dmy, (mo, d) in ((True, (b, a)), (False, (a, b))):
-                    try:
-                        if abs((date(y, mo, d) - taken).days) <= 1:
-                            if is_dmy:
-                                dmy += 1
-                            else:
-                                mdy += 1
-                    except ValueError:
-                        pass
-            except (OverflowError, OSError, ValueError):
-                pass
-    return mdy <= dmy
-
-
-def _ts_from_mtime(mtime: float) -> int:
-    try:
-        dt = datetime.fromtimestamp(mtime)  # local wall clock, same convention as file-name dates
-        return _mk_ts(dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second)
-    except (OverflowError, OSError, ValueError):
-        return 0
-
-
-def _md5_hex(text: str) -> str:
-    data = text.encode("utf-8")
-    try:
-        return hashlib.md5(data, usedforsecurity=False).hexdigest()
-    except TypeError:  # very old Pythons
-        return hashlib.md5(data).hexdigest()
-
-
-_SKIP_DIR_NAMES = {"thumbs", "__macosx", "system volume information", "node_modules"}
-# macOS "packages" look like folders but hold app/library internals (a Photos library would flood the viewer)
-_SKIP_DIR_SUFFIXES = (".photoslibrary", ".aplibrary", ".migratedphotolibrary", ".imovielibrary", ".app", ".bundle", ".framework", ".lrdata")
-MAX_DEPTH = 8
-MAX_FILES = 300_000
-
-
-def scan_screenshots(folder: Path | None, source_tag: str, exclude=()) -> list[dict]:
-    """Fast scan (sub-folders included). Each item: key, name, rel ('/' path inside the folder), ts (ms),
-    ftime (date came from the file's modified time), full (Path). `exclude`: folders to ignore (our previews)."""
-    if folder is None or not _is_dir(folder):
-        return []
-    base = _resolve(folder)
-    base_s = str(base)
-    ex_paths = {os.path.normcase(str(_resolve(Path(p)))) for p in exclude}
-    ex_names = {Path(p).name.lower() for p in exclude}
-
-    raw: list[tuple] = []
-    stack = [(base_s, "", 0)]
-    while stack and len(raw) < MAX_FILES:
-        dpath, rel_prefix, depth = stack.pop()
-        try:
-            it = os.scandir(dpath)
-        except OSError as exc:
-            if depth == 0:
-                print(f"  ! Could not read {base}: {exc}")
-            continue
-        with it:
-            for e in it:
-                name = e.name
-                try:
-                    is_dir = e.is_dir(follow_symlinks=False)  # never follow links: no loops
-                except OSError:
-                    continue
-                if is_dir:
-                    low = name.lower()
-                    if (SCAN_SUBFOLDERS and depth < MAX_DEPTH and not low.startswith((".", "@", "$"))
-                            and low not in _SKIP_DIR_NAMES and not low.endswith(_SKIP_DIR_SUFFIXES) and low not in ex_names
-                            and os.path.normcase(e.path) not in ex_paths):
-                        stack.append((e.path, rel_prefix + name + "/", depth + 1))
-                    continue
-                if name.startswith("._"):
-                    continue
-                kind, data = classify_name(name)
-                if kind == "skip":
-                    continue
-                try:
-                    if not e.is_file():
-                        continue
-                    mtime = e.stat().st_mtime if kind in ("none", "dmy") else 0.0
-                except OSError:
-                    continue
-                raw.append((name, rel_prefix, kind, data, mtime))
-
-    day_first = _decide_day_first([(d, m) for _n, _r, k, d, m in raw if k == "dmy"])
-    items: list[dict] = []
-    for name, rel_prefix, kind, data, mtime in raw:
-        ts = 0
-        if kind in ("ffxiv", "exact"):
-            ts = data
-        elif kind == "dmy":
-            a, b, y, h, mi, sec = data
-            first, second = ((a, b) if day_first else (b, a))          # (day, month)
-            ts = _mk_ts(y, second, first, h, mi, sec) or _mk_ts(y, first, second, h, mi, sec)
-        ftime = False
-        if not ts and mtime:
-            ts = _ts_from_mtime(mtime)
-            ftime = bool(ts)
-        rel = rel_prefix + name
-        full = Path(os.path.join(base_s, *rel.split("/")))
-        # NOTE: the key formula is unchanged from earlier versions so that
-        # favourites you already saved in your browser keep working.
-        items.append({
-            "key": "ss_" + _md5_hex(f"{source_tag}:{full}")[:12],
-            "name": name,
-            "rel": rel,
-            "ts": ts,
-            "ftime": ftime,
-            "full": full,
-        })
-    items.sort(key=lambda x: (-x["ts"], x["rel"]))
-    return items
-
-
-def folder_uri_prefix(folder: Path | None) -> str:
-    if folder is None:
-        return ""
-    uri = _resolve(folder).as_uri()
-    return uri if uri.endswith("/") else uri + "/"
-
-
-def day_count(items: list[dict]) -> int:
-    days = set()
-    for it in items:
-        if it["ts"]:
-            days.add(it["ts"] // 86_400_000)
-    return len(days)
-
-
-# ==============================================================================
-# Self-source (used by "Download .py File") + config rewriting
-# ==============================================================================
-
-def _script_path() -> Path | None:
-    try:
-        return Path(__file__).resolve()
-    except NameError:
-        return None
-
-
-def get_script_source() -> str:
-    p = _script_path()
-    if p is None:
-        return ""
-    try:
-        return p.read_text(encoding="utf-8-sig", errors="replace")
-    except OSError:
-        return ""
-
-
-def _py_literal(val: str) -> str:
-    # A JSON string is also a valid Python string literal (and JS builds it the same way).
-    return json.dumps((val or "").strip(), ensure_ascii=False)
-
-
-_RE_LOCAL = re.compile(r"^SCREENSHOT_DIR\s*=\s*[rRuU]?[\"'].*$", re.MULTILINE)
-_RE_BACKUP = re.compile(r"^BACKUP_SCREENSHOT_DIR\s*=\s*[rRuU]?[\"'].*$", re.MULTILINE)
-
-
-def apply_dir_placeholders(source: str, local_dir: str, backup_dir: str) -> tuple[str, bool]:
-    """Return (new_source, ok). ok is False when a requested config line was not found."""
-    out, ok = source, True
-    if local_dir.strip():
-        rep = f"SCREENSHOT_DIR = {_py_literal(local_dir)}"
-        out, n = _RE_LOCAL.subn(lambda _m: rep, out, count=1)
-        ok = ok and n == 1
-    if backup_dir.strip():
-        rep = f"BACKUP_SCREENSHOT_DIR = {_py_literal(backup_dir)}"
-        out, n = _RE_BACKUP.subn(lambda _m: rep, out, count=1)
-        ok = ok and n == 1
-    return out, ok
-
-
-# ==============================================================================
-# Native folder dialog (must run on the MAIN thread)
-# ==============================================================================
-
-def open_native_folder_dialog(initial_dir: str = "") -> tuple[str, str]:
-    """Return (folder, error). Cancelling returns ("", "") - it never opens a second dialog."""
-    start = initial_dir if (initial_dir and _is_dir(Path(initial_dir))) else os.path.expanduser("~")
-
-    if sys.platform == "darwin":
-        # Native Finder dialog through AppleScript: no tkinter needed (Apple's bundled Tk can crash on new macOS).
-        import subprocess
-
-        esc = start.replace("\\", "\\\\").replace('"', '\\"')
-        lines = [
-            'tell application "System Events"',
-            "activate",
-            f'set f to choose folder with prompt "Select FFXIV screenshot folder" default location (POSIX file "{esc}" as alias)',
-            "return POSIX path of f",
-            "end tell",
-        ]
-        cmd = ["osascript"]
-        for ln in lines:
-            cmd += ["-e", ln]
-        try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
-        except Exception as exc:
-            return "", f"No folder dialog available ({exc}). Type the path instead."
-        out = proc.stdout.strip()
-        if proc.returncode == 0 and out:
-            return (out.rstrip("/") or "/"), ""
-        if "-128" in proc.stderr or "canceled" in proc.stderr.lower():  # user pressed Cancel
-            return "", ""
-        return "", "The macOS folder dialog could not open. Type the path instead."
-
-    tk_error = ""
-    try:
-        import tkinter as tk
-        from tkinter import filedialog
-
-        root = tk.Tk()
-        root.withdraw()
-        try:
-            root.attributes("-topmost", True)
-            root.update()
-            root.lift()
-            root.focus_force()
-        except Exception:
-            pass
-        try:
-            chosen = filedialog.askdirectory(parent=root, initialdir=start, title="Select FFXIV screenshot folder")
-        finally:
-            root.destroy()
-        return (os.path.normpath(chosen), "") if chosen else ("", "")
-    except Exception as exc:  # tkinter missing / no display -> try the OS fallback below
-        tk_error = str(exc)
-
-    if os.name == "nt":
-        import subprocess
-
-        init_esc = str(start).replace("'", "''")
-        ps = (
-            "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;"
-            "Add-Type -AssemblyName System.Windows.Forms;"
-            "$o=New-Object System.Windows.Forms.Form;$o.TopMost=$true;$o.ShowInTaskbar=$false;"
-            "$d=New-Object System.Windows.Forms.FolderBrowserDialog;"
-            "$d.Description='Select FFXIV screenshot folder';$d.ShowNewFolderButton=$false;"
-            f"$d.SelectedPath='{init_esc}';"
-            "if($d.ShowDialog($o) -eq [System.Windows.Forms.DialogResult]::OK){[Console]::Write($d.SelectedPath)}"
-        )
-        try:
-            proc = subprocess.run(
-                ["powershell", "-NoProfile", "-STA", "-Command", ps],
-                capture_output=True, text=True, encoding="utf-8", timeout=180,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-            return (os.path.normpath(proc.stdout.strip()), "") if proc.stdout.strip() else ("", "")
-        except Exception as exc:
-            return "", f"No folder dialog available ({exc}). Type the path instead."
-
-    if sys.platform.startswith("linux"):
-        import subprocess
-
-        for cmd in (["zenity", "--file-selection", "--directory", "--title=Select FFXIV screenshot folder", f"--filename={start}/"],
-                    ["kdialog", "--getexistingdirectory", start]):
-            if shutil.which(cmd[0]):
-                try:
-                    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
-                    return (os.path.normpath(proc.stdout.strip()), "") if proc.stdout.strip() else ("", "")
-                except Exception:
-                    continue
-
-    return "", f"No folder dialog available ({tk_error or 'tkinter missing'}). Type the path instead."
-
-
-# ==============================================================================
-# CSS  (FFXIV-style UI: dark glass windows, parchment text, bevelled gold frames)
-# ==============================================================================
-
 CSS_BASE = r"""
 :root{
   --ease:cubic-bezier(.22,.8,.2,1);
@@ -3258,681 +4683,20 @@ body.lite .atlas-head::before{display:none}
 """
 
 
-# ==============================================================================
-# THEMES  - "Dawn" is the original look; the other eight imitate the game's own UI themes
-# (Dark, Light, Classic FF, Clear Blue / White / Green / Grey / Pink). Everything is drawn with
-# CSS only: no images, no network. Each theme is just a set of CSS variables (see CSS_BASE).
-# To tweak a colour, edit the value here and re-run the script.
-# ==============================================================================
-
-_TAB_H = 36   # every tab / button row is 36px tall in every theme
-
-
-def _px(v: float) -> str:
-    return f"{v:g}px"
-
-
-def _x(side: str, off: float) -> str:
-    if side == "L":
-        return _px(off) if off else "0"
-    return f"calc(100% - {_px(off)})" if off else "100%"
-
-
-def _y(v: float) -> str:
-    if v <= 0:
-        return "0"
-    if v >= _TAB_H - 4:                       # bottom edge: stay glued to the bottom whatever the rounding
-        return "100%" if v >= _TAB_H else f"calc(100% - {_px(_TAB_H - v)})"
-    return _px(v)
-
-
-def _poly(pts) -> str:
-    return "polygon(" + ",".join(f"{_x(s, x)} {_y(y)}" for s, x, y in pts) + ")"
-
-
-# The game's tab outline, measured from the reference screenshots: a slanted hexagon. The left tip sits low
-# (~68% down), the right tip high (~26% down), and the top-left corner is cut much deeper than the bottom-left.
-_TAB_OUT = [("L", 19, 0), ("R", 9, 0), ("R", 0, 9), ("R", 16, _TAB_H), ("L", 11, _TAB_H), ("L", 0, 25)]
-_TAB_IN = [("L", 20.5, 1.5), ("R", 9.8, 1.5), ("R", 1.6, 9.4), ("R", 16.6, _TAB_H - 1.5), ("L", 11.8, _TAB_H - 1.5), ("L", 1.7, 25)]
-_TAB_OUT_PX = [("L", 19, 0), ("R", 9, 0), ("R", 0, 9), ("R", 16, _TAB_H), ("L", 11, _TAB_H), ("L", 0, 25)]
-_TAB_IN_PX = [("L", 22, 3), ("R", 12, 3), ("R", 3, 10), ("R", 19, _TAB_H - 3), ("L", 14, _TAB_H - 3), ("L", 3, 25)]
-
-
-def _stairs(pts, step: int = 3):
-    """Turn every diagonal edge of the outline into a pixel staircase (Classic FF)."""
-    out = []
-    n = len(pts)
-    for i in range(n):
-        s0, x0, y0 = pts[i]
-        s1, x1, y1 = pts[(i + 1) % n]
-        out.append((s0, x0, y0))
-        if s0 == s1 and x0 != x1 and y0 != y1:
-            k = max(1, round(abs(y1 - y0) / step))
-            y_prev = y0
-            for j in range(1, k + 1):
-                xj = round(x0 + (x1 - x0) * j / k)
-                yj = round(y0 + (y1 - y0) * j / k)
-                out.append((s0, xj, y_prev))          # across ...
-                if j < k:
-                    out.append((s0, xj, yj))          # ... then down
-                y_prev = yj
-    return out
-
-
-_TAB = _poly(_TAB_OUT)
-_TAB_INNER = _poly(_TAB_IN)
-_TAB_PX = _poly(_stairs(_TAB_OUT_PX))
-_TAB_PX_INNER = _poly(_stairs(_TAB_IN_PX))
-_RECT = "polygon(0 0,100% 0,100% 100%,0 100%)"
-_RECT_IN = "polygon(1px 1px,calc(100% - 1px) 1px,calc(100% - 1px) calc(100% - 1px),1px calc(100% - 1px))"
-
-
-def _uri(svg: str) -> str:
-    return 'url("data:image/svg+xml,' + urllib.parse.quote(svg, safe="/:=' ,.()-;") + '")'
-
-
-def _gem(face_top: str, face_bot: str, rim: str, shine: str, glow: str, glow_op: str) -> str:
-    """The tab gem: a short fat capsule tilted like a backslash, amber rim + soft glow when lit."""
-    return _uri(
-        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18'><defs>"
-        f"<linearGradient id='g' x1='0' y1='0' x2='0' y2='1'><stop offset='0' stop-color='{face_top}'/><stop offset='1' stop-color='{face_bot}'/></linearGradient>"
-        "<filter id='b' x='-60%' y='-60%' width='220%' height='220%'><feGaussianBlur stdDeviation='1.15'/></filter></defs>"
-        "<g transform='rotate(42 9 9)'>"
-        f"<rect x='1.2' y='3.6' width='15.6' height='10.8' rx='5.4' fill='{glow}' opacity='{glow_op}' filter='url(#b)'/>"
-        f"<rect x='2.8' y='5' width='12.4' height='8' rx='4' fill='url(#g)' stroke='{rim}' stroke-width='1'/>"
-        f"<rect x='4.6' y='6.1' width='6.4' height='1.8' rx='.9' fill='{shine}' opacity='.75'/>"
-        "</g></svg>"
-    )
-
-
-def _pix_gem(a: str, b: str, edge: str) -> str:
-    """Classic FF gem: a little pixel staircase tilted like a backslash."""
-    return _uri(
-        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18' shape-rendering='crispEdges'>"
-        f"<rect x='2' y='5' width='9' height='6' fill='{edge}'/><rect x='6' y='9' width='9' height='6' fill='{edge}'/>"
-        f"<rect x='3' y='6' width='7' height='4' fill='{a}'/><rect x='7' y='10' width='7' height='4' fill='{b}'/>"
-        "</svg>"
-    )
-
-
-GEM_ON = _gem("#fff7a6", "#ffb81c", "#a35f06", "#fffde0", "#ff9a14", ".95")
-GEM_OFF = _gem("#a9a9a9", "#656565", "#262626", "#e2e2e2", "#000000", ".28")
-GEM_ON_PX = _pix_gem("#c4c4d8", "#ffffff", "#00002e")
-GEM_OFF_PX = _pix_gem("#1a1a80", "#2c2cb0", "#00002e")
-
-
-# ---------------------------------------------------------------------------------------------------------
-# Classic FF pixel art. Every sprite below is drawn cell by cell (1 cell = 3 screen pixels) and encoded as a
-# tiny PNG with the standard library: no image generator, no smoothing. They are used as 9-slice border images
-# and shown with image-rendering:pixelated, so the edges are as hard as the game's own windows.
-# ---------------------------------------------------------------------------------------------------------
-import base64
-import struct
-import zlib
-
-_PX = 3   # screen pixels per art cell
-
-
-def _rgba(h: str):
-    return (int(h[1:3], 16), int(h[3:5], 16), int(h[5:7], 16), 255)
-
-
-def _png_uri(rows, pal) -> str:
-    h, w = len(rows), len(rows[0])
-    raw = b"".join(b"\x00" + b"".join(bytes(pal[c]) for c in r) for r in rows)
-
-    def chunk(t: bytes, d: bytes) -> bytes:
-        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
-
-    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
-           + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
-    return 'url("data:image/png;base64,' + base64.b64encode(png).decode() + '")'
-
-
-def _px_frame(rings=("#000000", "#868385", "#ffffff", "#868385", "#000000"), radius=5) -> str:
-    """Window frame (black / grey / white / grey / black) with the game's stair-stepped corners. 9-slice, 5 cells."""
-    n = 2 * len(rings) + 1
-    pal = {".": (0, 0, 0, 0), **{str(i): _rgba(c) for i, c in enumerate(rings)}}
-
-    def inside(x, y, k):
-        x0 = y0 = k
-        x1 = y1 = n - k
-        rr = max(radius - k, 0)
-        cx, cy = x + .5, y + .5
-        if cx < x0 or cx > x1 or cy < y0 or cy > y1:
-            return False
-        if rr:
-            for ox, oy in ((x0 + rr, y0 + rr), (x1 - rr, y0 + rr), (x0 + rr, y1 - rr), (x1 - rr, y1 - rr)):
-                in_x = cx < ox if ox == x0 + rr else cx > ox
-                in_y = cy < oy if oy == y0 + rr else cy > oy
-                if in_x and in_y and (cx - ox) ** 2 + (cy - oy) ** 2 > rr * rr:
-                    return False
-        return True
-
-    rows = []
-    for y in range(n):
-        row = ""
-        for x in range(n):
-            ch = "."
-            for k in range(len(rings)):
-                if inside(x, y, k) and not inside(x, y, k + 1):
-                    ch = str(k)
-                    break
-            row += ch
-        rows.append(row)
-    return _png_uri(rows, pal)
-
-
-def _px_button(body: str, hi: str, lo: str, edge: str = "#000000") -> str:
-    """Button: flat body, one highlight row on top, one darker row at the bottom, black outline, notched corners."""
-    pal = {".": (0, 0, 0, 0), "K": _rgba(edge), "h": _rgba(hi), "b": _rgba(body), "l": _rgba(lo)}
-    rows = [".KKK.",
-            "KhhhK",
-            "KbbbK",
-            "KlllK",
-            ".KKK."]
-    return _png_uri(rows, pal)
-
-
-def _in_poly(px, py, pts) -> bool:
-    inside = False
-    j = len(pts) - 1
-    for i in range(len(pts)):
-        xi, yi = pts[i]
-        xj, yj = pts[j]
-        if (yi > py) != (yj > py) and px < (xj - xi) * (py - yi) / (yj - yi) + xi:
-            inside = not inside
-        j = i
-    return inside
-
-
-def _px_tab(stripe: str, upper: str, lower: str, gem_a: str, gem_b: str) -> str:
-    """Tab sprite: 14 x 12 cells. Left cap 7 cells, right cap 6 cells, one stretchable column between.
-    The outline follows the game's slanted tab; a lighter step runs inside the left diagonal."""
-    w, h = 14, 12
-    poly = [(6, 0), (11, 0), (14, 3), (9, 12), (4, 12), (0, 8)]
-    inside = [[_in_poly(x + .5, y + .5, poly) for x in range(w)] for y in range(h)]
-
-    def solid(x, y):
-        return 0 <= x < w and 0 <= y < h and inside[y][x]
-
-    pal = {".": (0, 0, 0, 0), "K": _rgba("#000000"), "S": _rgba(stripe), "A": _rgba(upper), "B": _rgba(lower),
-           "g": _rgba(gem_a), "w": _rgba(gem_b)}
-    g = [["." for _ in range(w)] for _ in range(h)]
-    for y in range(h):
-        for x in range(w):
-            if not inside[y][x]:
-                continue
-            edge = not (solid(x - 1, y) and solid(x + 1, y) and solid(x, y - 1) and solid(x, y + 1))
-            if edge or y >= h - 1:
-                g[y][x] = "K"
-            elif y == 1:
-                g[y][x] = "S"
-            elif solid(x - 1, y) and g[y][x - 1] == "K" and y <= 8 and x < 7:
-                g[y][x] = "S"                      # the lighter step inside the left diagonal
-            elif y < 6:
-                g[y][x] = "A"
-            else:
-                g[y][x] = "B"
-    gem = ["KKK..",
-           "KggK.",
-           ".KwwK",
-           "..KKK"]
-    for dy, line in enumerate(gem):
-        for dx, c in enumerate(line):
-            if c != ".":
-                g[6 + dy][2 + dx] = c
-    return _png_uri(["".join(r) for r in g], pal)
-
-
-PX_FRAME = _px_frame()
-PX_FRAME_SMALL = _px_frame(("#000000", "#ffffff", "#000000"), 1)
-PX_BTN = _px_button("#6482ff", "#e6ebff", "#4a5fe0")
-PX_BTN_HOVER = _px_button("#8097ff", "#ffffff", "#5c72ee")
-PX_BTN_SEL = _px_button("#e6ebff", "#ffffff", "#a9b6f0")
-PX_TAB_ON = _px_tab("#3a30dc", "#1a1093", "#0b0565", "#c2c2c8", "#ffffff")
-PX_TAB_OFF = _px_tab("#6f66f4", "#3a30dc", "#2d23c6", "#1a1093", "#2d23c6")
-
-CLASSIC_CSS = """
-/* ---- Classic FF: hard pixels only (sprites above, flat fills, no blur, no radius) ---- */
-html[data-theme='classic'] *:not(.cbtn.icon-only):not(.fbadge):not(.crystal-mark):not(.crystal-mark *):not(.tf-sp):not(.tf-ring){border-radius:0}
-html[data-theme='classic'] .atlas-head,html[data-theme='classic'] .cmd-bar,html[data-theme='classic'] .min,
-html[data-theme='classic'] .fpop,html[data-theme='classic'] .dp-pop,html[data-theme='classic'] #im-menu,
-html[data-theme='classic'] #toast,html[data-theme='classic'] #shield-pill{
-  border-image:@FRAME@ 5 / 15px / 9px stretch;image-rendering:pixelated;
-}
-html[data-theme='classic'] .seg>button::before,html[data-theme='classic'] .seg .ind::before{
-  clip-path:none;background:none;border:solid transparent;border-width:0 18px 0 21px;image-rendering:pixelated;
-}
-html[data-theme='classic'] .seg>button::before{border-image:@TAB_OFF@ 0 6 0 7 fill / 0 18px 0 21px stretch}
-html[data-theme='classic'] .seg .ind::before{border-image:@TAB_ON@ 0 6 0 7 fill / 0 18px 0 21px stretch}
-html[data-theme='classic'] .seg>button::after,html[data-theme='classic'] .seg .ind::after{display:none}
-html[data-theme='classic'] .seg>button:hover::before{filter:brightness(1.18)}
-html[data-theme='classic'] .seg>button{text-shadow:1px 1px 0 #000}
-html[data-theme='classic'] .cbtn:not(.icon-only),html[data-theme='classic'] .sbtn,
-html[data-theme='classic'] .mbtn,html[data-theme='classic'] .hud-pill{
-  background:none;box-shadow:none;border:1px solid transparent;border-image:@BTN@ 2 fill / 6px / 0 stretch;
-  image-rendering:pixelated;transition:none;text-shadow:1px 1px 0 #000;
-}
-html[data-theme='classic'] .cbtn:not(.icon-only):hover,html[data-theme='classic'] .sbtn:hover,
-html[data-theme='classic'] .mbtn:hover,html[data-theme='classic'] .hud-pill:hover{border-image-source:@BTN_H@;box-shadow:none}
-html[data-theme='classic'] .cbtn.act:not(.icon-only),html[data-theme='classic'] .hud-pill.act,
-html[data-theme='classic'] .sbtn.act,html[data-theme='classic'] .mbtn.pri,html[data-theme='classic'] .mbtn.on{
-  border-image-source:@BTN_S@;color:#0b0565;text-shadow:none;box-shadow:none;
-}
-html[data-theme='classic'] .hud-pill.act b,html[data-theme='classic'] .sbtn.act,html[data-theme='classic'] .mbtn.pri{color:#0b0565}
-html[data-theme='classic'] .hud-pill.static:hover{border-image-source:@BTN@}
-html[data-theme='classic'] .brand-eyebrow::before,html[data-theme='classic'] .brand-eyebrow::after,
-html[data-theme='classic'] .orn i,html[data-theme='classic'] #toast::before,
-html[data-theme='classic'] .switch input:checked+i::after,html[data-theme='classic'] .dp-d.edge,
-html[data-theme='classic'] .filmstrip button.active,html[data-theme='classic'] .crystal-mark,
-html[data-theme='classic'] .fbadge,html[data-theme='classic'] .tchip.act{box-shadow:none}
-html[data-theme='classic'] .crystal-mark::before{border-color:rgba(255,255,255,.5);animation:none}
-html[data-theme='classic'] .orn span,html[data-theme='classic'] .orn span+i+span{background:#8a8ee0;height:2px}
-html[data-theme='classic'] .ss-card{box-shadow:0 0 0 1px #868385,0 0 0 4px #000;border:1px solid #fff}
-html[data-theme='classic'] .tchip{transition:none}
-html[data-theme='classic'] .tchip:hover{transform:none;border-color:#fff}
-html[data-theme='classic'] .tchip.act .tc-name{background:#6482ff}
-html[data-theme='classic'] .atlas-head::before{display:none}
-html[data-theme='classic'] .brand-title{text-shadow:none}
-html[data-theme='classic'] .ss-sep .sep-dia{box-shadow:none}
-html[data-theme='classic'] .ss-sep .sep-lbl{text-shadow:1px 1px 0 #000}
-html[data-theme='classic'] .ss-sep .sep-line{background:#5a5fd8;height:2px}
-html[data-theme='classic'] .ss-sep.year .sep-line{background:#8c96f4}
-html[data-theme='classic'] .mtitle,html[data-theme='classic'] .brand-eyebrow,html[data-theme='classic'] .source-lbl,
-html[data-theme='classic'] .m-counter,html[data-theme='classic'] .dp-title{text-shadow:1px 1px 0 #000}
-"""
-CLASSIC_CSS = (CLASSIC_CSS.replace("@FRAME@", PX_FRAME).replace("@TAB_OFF@", PX_TAB_OFF).replace("@TAB_ON@", PX_TAB_ON)
-               .replace("@BTN_H@", PX_BTN_HOVER).replace("@BTN_S@", PX_BTN_SEL).replace("@BTN@", PX_BTN))
-
-
-_DAWN = {
-    "_label": "Dawn", "_meta": "#080a10", "scheme": "dark", "fx": "block",
-    "page_bg": ("radial-gradient(ellipse 70% 38% at 50% -8%, rgba(134,189,219,.13), transparent 70%), "
-                "radial-gradient(ellipse 45% 26% at 92% 2%, rgba(220,188,108,.09), transparent 70%), #080a10"),
-    "page_txt": "#ece6d4", "page_mut": "#a39f8c", "page_soft": "#d2cab0", "page_faint": "#7d7a6b",
-    "page_line": "rgba(196,184,150,.17)",
-    "page_ac": "#dcbc6c", "page_ac2": "#f4e2a8", "page_ac3": "#a8884a", "page_ac_rgb": "220,188,108",
-    "txt": "#ece6d4", "txt_hi": "#ffffff", "mut": "#a39f8c", "faint": "#7d7a6b",
-    "gold": "#dcbc6c", "gold_2": "#f4e2a8", "gold_3": "#a8884a", "ac": "220,188,108",
-    "on_ac": "#16110a", "sel_txt": "#ffffff",
-    "ae": "134,189,219", "aether": "#86bddb",
-    "fav": "#e4697b", "fav_rgb": "228,105,123", "err": "#ff9aa6", "ok": "#8fe0b4",
-    "win": "linear-gradient(180deg,rgba(36,39,54,.95),rgba(16,18,27,.97))",
-    "win_solid": "linear-gradient(180deg,#242736,#12141d)",
-    "win_border": "2px solid rgba(196,184,150,.34)",
-    "win_edge": "inset 0 0 0 1px rgba(0,0,0,.6),inset 0 0 0 2px rgba(255,255,255,.045)",
-    "win_shadow": "0 14px 38px rgba(0,0,0,.55)", "r_win": "6px",
-    "line": "rgba(196,184,150,.17)", "bdr": "rgba(196,184,150,.17)", "bdr_hi": "rgba(224,198,128,.62)",
-    "frame": "rgba(196,184,150,.42)",
-    "panel": "rgba(0,0,0,.3)", "panel_bdr": "rgba(196,184,150,.17)",
-    "inset": "#0b0d14", "inset_bdr": "rgba(196,184,150,.17)", "inset_sh": "inset 0 1px 3px rgba(0,0,0,.5)",
-    "code_bg": "rgba(0,0,0,.4)", "code_txt": "#cfc8b0",
-    "btn": "linear-gradient(180deg,#2d3142,#191b26)", "btn_bw": "1px", "btn_bdr": "rgba(196,184,150,.34)",
-    "btn_sh": "inset 0 1px 0 rgba(255,255,255,.07)",
-    "btn_sh_hover": "inset 0 1px 0 rgba(255,255,255,.1),0 0 12px rgba(220,188,108,.16)",
-    "btn_txt": "#ece6d4", "btn_txt2": "#a39f8c", "btn_ac": "#dcbc6c", "btn_hover_bdr": "#dcbc6c",
-    "btn_hover_txt": "#f4e2a8", "r_btn": "4px",
-    "sact": "linear-gradient(180deg,#f3e0a6,#c9a458)", "sact_bdr": "#ecd48c", "sact_txt": "#1c1508",
-    "tab_on_fill": "linear-gradient(180deg,#43391f,#262012 calc(100% - 3px),#dcbc6c calc(100% - 3px))", "tab_on_edge": "#8a7440",
-    "tab_off_fill": "transparent", "tab_off_edge": "transparent",
-    "tab_txt": "#ece6d4", "tab_clip": _TAB, "tab_clip_in": _TAB_INNER,
-    "gem_on": GEM_ON, "gem_off": GEM_OFF,
-    "card_bg": "#0f1118", "card_bdr": "rgba(196,184,150,.26)",
-    "card_foot": "linear-gradient(180deg,#191c27,#10121a)", "card_foot_bdr": "rgba(196,184,150,.2)",
-    "media_bg": "radial-gradient(ellipse at 50% 40%,#10152a,#05070d)", "rad": "5px",
-    "brand_grad": "linear-gradient(180deg,#fff7de 0%,#dcbc6c 62%,#a8884a 100%)",
-    "scr_thumb": "linear-gradient(90deg,#cdb98a,#8e7a4a)", "hl": "220,188,108",
-}
-
-# Dawn: same boxes as every other theme, but plain rectangles in its own gold, and no gem.
-_DAWN_LOOK = {**_DAWN, "tab_clip": _RECT, "tab_clip_in": _RECT_IN, "gem_on": "none", "gem_off": "none"}
-
-# Missing keys fall back to the game-style defaults above, so a theme only lists what is different.
-THEMES = {
-    "dawn": _DAWN_LOOK,
-
-    # ---- Dark: charcoal leather, gold frame, grey pill buttons -------------------------------
-    "dark": {**_DAWN,
-        "_label": "Dark", "_meta": "#101012", "fx": "none",
-        "page_bg": ("radial-gradient(ellipse 80% 45% at 50% -8%,rgba(120,120,126,.22),transparent 70%),"
-                    "radial-gradient(ellipse 45% 26% at 92% 2%,rgba(181,156,99,.08),transparent 70%),#101012"),
-        "page_txt": "#ececec", "page_mut": "#a4a4a4", "page_soft": "#cfcfcf", "page_faint": "#7a7a7a",
-        "page_line": "rgba(255,255,255,.14)",
-        "page_ac": "#d9c08a", "page_ac2": "#f1dfae", "page_ac3": "#a8905c", "page_ac_rgb": "217,192,138",
-        "txt": "#f2f2f2", "mut": "#aaaaaa", "faint": "#808080",
-        "gold": "#d9c08a", "gold_2": "#f1dfae", "gold_3": "#a8905c", "ac": "217,192,138", "on_ac": "#1a140a",
-        "win": "linear-gradient(180deg,#393939 0%,#2e2e2e 45%,#262626 100%)",
-        "win_solid": "linear-gradient(180deg,#393939 0%,#2e2e2e 45%,#262626 100%)",
-        "win_border": "2px solid #b59c63",
-        "win_edge": "inset 0 0 0 1px #000,inset 0 0 0 2px rgba(255,255,255,.05)",
-        "win_shadow": "0 0 0 1px #000,0 14px 34px rgba(0,0,0,.6)", "r_win": "9px",
-        "line": "rgba(255,255,255,.2)", "bdr": "rgba(255,255,255,.13)", "bdr_hi": "rgba(217,192,138,.7)",
-        "frame": "#b59c63",
-        "panel": "rgba(0,0,0,.28)", "panel_bdr": "rgba(255,255,255,.1)",
-        "inset": "#1d1d1d", "inset_bdr": "#4a4a4a", "inset_sh": "inset 0 1px 3px rgba(0,0,0,.6)",
-        "code_bg": "rgba(0,0,0,.35)", "code_txt": "#d8d8d8",
-        "btn": "linear-gradient(180deg,#6a6a6a 0%,#484848 48%,#323232 100%)", "btn_bdr": "#101010",
-        "btn_sh": "inset 0 1px 0 rgba(255,255,255,.3),0 1px 2px rgba(0,0,0,.6)",
-        "btn_sh_hover": "inset 0 1px 0 rgba(255,255,255,.4),0 0 10px rgba(217,192,138,.3)",
-        "btn_txt": "#ffffff", "btn_txt2": "#ededed", "btn_ac": "#f1dfae", "btn_hover_bdr": "#d9c08a",
-        "btn_hover_txt": "#ffffff", "r_btn": "999px",
-        "sact": "linear-gradient(180deg,#ecd69e,#b8985a)", "sact_bdr": "#f3e2b0", "sact_txt": "#1a140a",
-        "tab_on_fill": "linear-gradient(180deg,#575757 0%,#3a3a3a 44%,#202020 45%,#141414 100%)", "tab_on_edge": "#6e6e6e",
-        "tab_off_fill": "linear-gradient(180deg,#7a7a7a 0%,#5c5c5c 46%,#4a4a4a 47%,#404040 100%)", "tab_off_edge": "#8e8e8e",
-        "tab_txt": "#ffffff",
-        "card_bg": "#222222", "card_bdr": "rgba(181,156,99,.6)",
-        "card_foot": "linear-gradient(180deg,#3a3a3a,#2c2c2c)", "card_foot_bdr": "rgba(255,255,255,.1)",
-        "media_bg": "radial-gradient(ellipse at 50% 40%,#222,#090909)", "rad": "7px",
-        "brand_grad": "linear-gradient(180deg,#ffffff 0%,#e8dec4 60%,#b9a678 100%)",
-        "scr_thumb": "linear-gradient(90deg,#d9c08a,#8e7a4a)", "hl": "190,150,90",
-    },
-
-    # ---- Light: warm parchment, bronze frame, brown pill buttons -----------------------------
-    "light": {**_DAWN,
-        "_label": "Light", "_meta": "#17120d", "scheme": "light", "fx": "none",
-        "page_bg": ("radial-gradient(ellipse 80% 45% at 50% -8%,rgba(190,140,80,.2),transparent 70%),"
-                    "radial-gradient(ellipse 45% 26% at 92% 2%,rgba(240,180,90,.08),transparent 70%),#17120d"),
-        "page_txt": "#efe6d8", "page_mut": "#b3a48e", "page_soft": "#dccfb8", "page_faint": "#8a7c68",
-        "page_line": "rgba(240,200,140,.2)",
-        "page_ac": "#f0b45a", "page_ac2": "#ffd994", "page_ac3": "#b8843c", "page_ac_rgb": "240,180,90",
-        "txt": "#4d3322", "txt_hi": "#2a1608", "mut": "#7d634c", "faint": "#9a8068", "sel_txt": "#2a1608",
-        "gold": "#a05a12", "gold_2": "#6e3a06", "gold_3": "#c88a42", "ac": "170,100,30", "on_ac": "#fff8ea",
-        "ae": "47,111,168", "aether": "#2f6fa8",
-        "fav": "#d8485f", "fav_rgb": "216,72,95", "err": "#b3203c", "ok": "#1e7a46",
-        "win": "linear-gradient(180deg,#fae9cd 0%,#f3dab5 55%,#ecd0a6 100%)",
-        "win_solid": "linear-gradient(180deg,#fae9cd 0%,#f3dab5 55%,#ecd0a6 100%)",
-        "win_border": "2px solid #8a6b4b",
-        "win_edge": "inset 0 0 0 1px #f6e9d2,inset 0 0 0 2px rgba(60,35,15,.3)",
-        "win_shadow": "0 0 0 1px #2c1c10,0 14px 34px rgba(0,0,0,.55)", "r_win": "9px",
-        "line": "rgba(110,70,35,.4)", "bdr": "rgba(110,70,35,.28)", "bdr_hi": "rgba(160,90,18,.7)",
-        "frame": "#8a6b4b",
-        "panel": "rgba(120,80,40,.12)", "panel_bdr": "rgba(110,70,35,.25)",
-        "inset": "#fcf1de", "inset_bdr": "#b89a78", "inset_sh": "inset 0 1px 3px rgba(90,55,20,.25)",
-        "code_bg": "rgba(120,80,40,.14)", "code_txt": "#5a3c28",
-        "btn": "linear-gradient(180deg,#917760 0%,#6a4f38 52%,#5b432e 100%)", "btn_bdr": "#2e1e12",
-        "btn_sh": "inset 0 1px 0 rgba(255,235,210,.38),0 1px 2px rgba(60,30,10,.5)",
-        "btn_sh_hover": "inset 0 1px 0 rgba(255,240,220,.5),0 0 10px rgba(240,170,70,.4)",
-        "btn_txt": "#ffffff", "btn_txt2": "#fbeede", "btn_ac": "#ffdc94", "btn_hover_bdr": "#f0b45a",
-        "btn_hover_txt": "#ffffff", "r_btn": "999px",
-        "sact": "linear-gradient(180deg,#fcc96e,#e8962c)", "sact_bdr": "#a8620f", "sact_txt": "#2a1608",
-        "tab_on_fill": "linear-gradient(180deg,#76573a 0%,#5e4328 44%,#33200c 45%,#27160a 100%)", "tab_on_edge": "#8a6b4b",
-        "tab_off_fill": "linear-gradient(180deg,#b49c82 0%,#9a8268 46%,#8c745b 47%,#80694f 100%)", "tab_off_edge": "#cdb594",
-        "tab_txt": "#ffffff",
-        "card_bg": "#e6cca2", "card_bdr": "#8a6b4b",
-        "card_foot": "linear-gradient(180deg,#f8e6c6,#efd5ab)", "card_foot_bdr": "rgba(90,60,30,.3)",
-        "media_bg": "radial-gradient(ellipse at 50% 40%,#2a2218,#0c0a06)", "rad": "7px",
-        "brand_grad": "linear-gradient(180deg,#8a5a2c 0%,#5a3818 60%,#3c230e 100%)",
-        "scr_thumb": "linear-gradient(90deg,#e0bf92,#8a6a48)", "hl": "246,172,70",
-    },
-
-    # ---- Classic FF: royal blue, pixel borders ---------------------------------------------------
-    "classic": {**_DAWN,
-        "_label": "Classic FF", "_meta": "#02000e", "fx": "none",
-        "page_bg": "#02000e",
-        "page_txt": "#ffffff", "page_mut": "#a9b4ff", "page_soft": "#d6dcff", "page_faint": "#6f78d0",
-        "page_line": "#3a3fb0",
-        "page_ac": "#c8d4ff", "page_ac2": "#ffffff", "page_ac3": "#7c8cf0", "page_ac_rgb": "200,212,255",
-        "txt": "#ffffff", "mut": "#b4bcff", "faint": "#8c96e8",
-        "gold": "#cfd9ff", "gold_2": "#ffffff", "gold_3": "#8c9cf4", "ac": "200,212,255", "on_ac": "#000050",
-        "sel_txt": "#ffffff",
-        "ae": "154,208,255", "aether": "#9ad0ff",
-        "fav": "#ff8aa8", "fav_rgb": "255,138,168",
-        "win": "#26009f", "win_solid": "#26009f",
-        "win_border": "2px solid #26009f",
-        "win_edge": "0 0 0 0 transparent",
-        "win_shadow": "0 0 0 0 transparent", "r_win": "0",
-        "line": "#6a70e8", "bdr": "#5a5fd8", "bdr_hi": "#ffffff", "frame": "#ffffff",
-        "panel": "#1a0072", "panel_bdr": "#5a5fd8",
-        "inset": "#12004f", "inset_bdr": "#868385", "inset_sh": "inset 0 3px 0 #000",
-        "code_bg": "#12004f", "code_txt": "#e0e6ff",
-        "btn": "#6482ff", "btn_bdr": "#000000",
-        "btn_sh": "0 0 0 0 transparent", "btn_sh_hover": "0 0 0 0 transparent",
-        "btn_txt": "#ffffff", "btn_txt2": "#ffffff", "btn_ac": "#ffffff", "btn_hover_bdr": "#ffffff",
-        "btn_hover_txt": "#ffffff", "r_btn": "0",
-        "sact": "#e6ebff", "sact_bdr": "#000000", "sact_txt": "#0b0565",
-        "tab_on_fill": "#1a1093", "tab_on_edge": "#000000",
-        "tab_off_fill": "#3a30dc", "tab_off_edge": "#000000",
-        "tab_txt": "#ffffff", "tab_clip": _RECT, "tab_clip_in": _RECT_IN,
-        "gem_on": "none", "gem_off": "none",
-        "card_bg": "#12004f", "card_bdr": "#ffffff",
-        "card_foot": "#26009f", "card_foot_bdr": "#000000",
-        "media_bg": "#000024", "rad": "0",
-        "brand_grad": "linear-gradient(180deg,#ffffff 0 50%,#c8d4ff 50% 100%)",
-        "scr_thumb": "#c8d4ff", "hl": "100,130,255",
-    },
-
-    # ---- Clear Blue ----------------------------------------------------------------------------------
-    "blue": {**_DAWN,
-        "_label": "Clear Blue", "_meta": "#050c20", "fx": "none",
-        "page_bg": ("radial-gradient(ellipse 80% 45% at 50% -8%,rgba(60,110,230,.26),transparent 70%),"
-                    "radial-gradient(ellipse 45% 26% at 92% 2%,rgba(127,180,255,.1),transparent 70%),#050c20"),
-        "page_txt": "#eaf2ff", "page_mut": "#9db8ea", "page_soft": "#c8dcff", "page_faint": "#6f8cc4",
-        "page_line": "rgba(120,170,255,.25)",
-        "page_ac": "#7fb4ff", "page_ac2": "#c4dcff", "page_ac3": "#4d84d8", "page_ac_rgb": "127,180,255",
-        "txt": "#f4f8ff", "mut": "#a9c0ee", "faint": "#7f9bd0",
-        "gold": "#8cbcff", "gold_2": "#c8deff", "gold_3": "#4d84d8", "ac": "127,180,255", "on_ac": "#06163c",
-        "ae": "168,208,255", "aether": "#a8d0ff",
-        "fav": "#ff8aa0", "fav_rgb": "255,138,160",
-        "win": "radial-gradient(ellipse 85% 90% at 50% 45%,#1c3070 0%,#233f8a 55%,#2f5cb4 100%)",
-        "win_solid": "radial-gradient(ellipse 85% 90% at 50% 45%,#1c3070 0%,#233f8a 55%,#2f5cb4 100%)",
-        "win_border": "2px solid #4c88e0",
-        "win_edge": "inset 0 0 18px rgba(110,160,255,.35),inset 0 0 0 1px rgba(10,30,90,.8)",
-        "win_shadow": "0 0 0 1px #0a1840,0 14px 34px rgba(0,0,0,.55)", "r_win": "2px",
-        "line": "rgba(150,190,255,.55)", "bdr": "rgba(150,190,255,.3)", "bdr_hi": "#8cbcff", "frame": "#4c88e0",
-        "panel": "rgba(5,20,70,.4)", "panel_bdr": "rgba(140,180,255,.28)",
-        "inset": "#10215a", "inset_bdr": "#3c64b4", "inset_sh": "inset 0 1px 3px rgba(0,0,20,.55)",
-        "code_bg": "rgba(5,15,60,.5)", "code_txt": "#d4e4ff",
-        "btn": ("radial-gradient(ellipse 55% 110% at 50% 55%,rgba(8,24,90,.45),transparent 70%),"
-                "linear-gradient(180deg,#2d5ecc 0%,#1d44a8 70%,#2c5ccc 100%)"),
-        "btn_bdr": "#0c1e5c",
-        "btn_sh": "inset 0 1px 0 rgba(170,200,255,.55),inset 0 -2px 0 #5c92f0,0 2px 3px rgba(0,0,0,.45)",
-        "btn_sh_hover": "inset 0 1px 0 rgba(200,222,255,.7),inset 0 -2px 0 #7aa8f8,0 0 10px rgba(127,180,255,.4)",
-        "btn_txt": "#ffffff", "btn_txt2": "#e8f0ff", "btn_ac": "#bcd8ff", "btn_hover_bdr": "#8cbcff",
-        "btn_hover_txt": "#ffffff", "r_btn": "1px",
-        "sact": "linear-gradient(180deg,#a4ccff,#5a94ec)", "sact_bdr": "#d4e6ff", "sact_txt": "#06163c",
-        "tab_on_fill": "linear-gradient(90deg,#0b2476 0%,#14308a 100%)", "tab_on_edge": "#2c4aa0",
-        "tab_off_fill": "linear-gradient(90deg,#3f5ea8 0%,#5674ba 100%)", "tab_off_edge": "#88a6e0",
-        "tab_txt": "#ffffff",
-        "card_bg": "#142456", "card_bdr": "#4c88e0",
-        "card_foot": "linear-gradient(180deg,#2a4a9a,#1e3a82)", "card_foot_bdr": "rgba(140,180,255,.4)",
-        "media_bg": "radial-gradient(ellipse at 50% 40%,#101c40,#040818)", "rad": "2px",
-        "brand_grad": "linear-gradient(180deg,#ffffff 0%,#b8d2ff 100%)",
-        "scr_thumb": "linear-gradient(90deg,#9cc4ff,#4d84d8)", "hl": "200,160,110",
-    },
-
-    # ---- Clear White (light silver, brown text) ------------------------------------------------------
-    "white": {**_DAWN,
-        "_label": "Clear White", "_meta": "#16181a", "scheme": "light", "fx": "none",
-        "page_bg": ("radial-gradient(ellipse 80% 45% at 50% -8%,rgba(210,214,220,.2),transparent 70%),"
-                    "#16181a"),
-        "page_txt": "#ecedee", "page_mut": "#a8abae", "page_soft": "#d0d2d4", "page_faint": "#7a7d80",
-        "page_line": "rgba(220,224,228,.2)",
-        "page_ac": "#e6e8ec", "page_ac2": "#ffffff", "page_ac3": "#9c9fa4", "page_ac_rgb": "230,232,236",
-        "txt": "#5a392f", "txt_hi": "#3a2018", "mut": "#7c6a62", "faint": "#948480", "sel_txt": "#2a1208",
-        "gold": "#a65a1c", "gold_2": "#74360a", "gold_3": "#c88040", "ac": "170,98,36", "on_ac": "#ffffff",
-        "ae": "47,111,168", "aether": "#2f6fa8",
-        "fav": "#c8324f", "fav_rgb": "200,50,79", "err": "#b3203c", "ok": "#1e7a46",
-        "win": "radial-gradient(ellipse 85% 90% at 50% 45%,#b1b4b7 0%,#c2c5c8 55%,#d6d9dc 100%)",
-        "win_solid": "radial-gradient(ellipse 85% 90% at 50% 45%,#b1b4b7 0%,#c2c5c8 55%,#d6d9dc 100%)",
-        "win_border": "2px solid #e2e4e6",
-        "win_edge": "inset 0 0 16px rgba(255,255,255,.55),inset 0 0 0 1px rgba(80,80,84,.7)",
-        "win_shadow": "0 0 0 1px #3a3b3d,0 14px 34px rgba(0,0,0,.5)", "r_win": "2px",
-        "line": "rgba(80,70,70,.4)", "bdr": "rgba(70,60,60,.28)", "bdr_hi": "rgba(166,90,28,.8)", "frame": "#e2e4e6",
-        "panel": "rgba(255,255,255,.35)", "panel_bdr": "rgba(80,70,70,.25)",
-        "inset": "#e6e8ea", "inset_bdr": "#9a9ca0", "inset_sh": "inset 0 1px 3px rgba(60,60,64,.3)",
-        "code_bg": "rgba(60,50,50,.12)", "code_txt": "#5a392f",
-        "btn": ("radial-gradient(ellipse 55% 110% at 50% 55%,rgba(70,70,70,.38),transparent 70%),"
-                "linear-gradient(180deg,#b8b8b8,#979797)"),
-        "btn_bdr": "#6c6c6c",
-        "btn_sh": "inset 0 1px 0 rgba(255,255,255,.7),inset 0 -2px 0 #d4d4d4,0 2px 3px rgba(0,0,0,.35)",
-        "btn_sh_hover": "inset 0 1px 0 #fff,inset 0 -2px 0 #e6e6e6,0 0 8px rgba(255,255,255,.5)",
-        "btn_txt": "#ffffff", "btn_txt2": "#ffffff", "btn_ac": "#ffffff", "btn_hover_bdr": "#ffffff",
-        "btn_hover_txt": "#ffffff", "r_btn": "1px",
-        "sact": "linear-gradient(180deg,#f8c680,#e09a3c)", "sact_bdr": "#fff0d0", "sact_txt": "#2a1608",
-        "tab_on_fill": "linear-gradient(180deg,#6c6c6c,#5a5a5a)", "tab_on_edge": "#3e3e3e",
-        "tab_off_fill": "linear-gradient(180deg,#a8a8a8,#bababa)", "tab_off_edge": "#dedede",
-        "tab_txt": "#ffffff",
-        "card_bg": "#a8abae", "card_bdr": "#d4d6d8",
-        "card_foot": "linear-gradient(180deg,#cbced1,#b2b5b8)", "card_foot_bdr": "rgba(60,60,64,.3)",
-        "media_bg": "radial-gradient(ellipse at 50% 40%,#2a2c30,#0c0d0f)", "rad": "2px",
-        "brand_grad": "linear-gradient(180deg,#7c4c3a 0%,#4c2a22 100%)",
-        "scr_thumb": "linear-gradient(90deg,#f0f2f4,#9c9fa4)", "hl": "244,176,96",
-    },
-
-    # ---- Clear Green --------------------------------------------------------------------------------------
-    "green": {**_DAWN,
-        "_label": "Clear Green", "_meta": "#07140a", "fx": "none",
-        "page_bg": "radial-gradient(ellipse 80% 45% at 50% -8%,rgba(90,180,50,.24),transparent 70%),#07140a",
-        "page_txt": "#eaf6e2", "page_mut": "#a8cf90", "page_soft": "#cfe8bc", "page_faint": "#6f9a58",
-        "page_line": "rgba(140,220,90,.22)",
-        "page_ac": "#b8ec70", "page_ac2": "#e0ffb4", "page_ac3": "#7cc040", "page_ac_rgb": "184,236,112",
-        "txt": "#f6fff0", "mut": "#bde0a0", "faint": "#8cb870",
-        "gold": "#b8ec70", "gold_2": "#e0ffb4", "gold_3": "#7cc040", "ac": "184,236,112", "on_ac": "#0c2404",
-        "ae": "224,255,180", "aether": "#e0ffb4",
-        "fav": "#ff9aa8", "fav_rgb": "255,154,168",
-        "win": "radial-gradient(ellipse 85% 90% at 50% 45%,#2f6c1a 0%,#3b7f22 55%,#4f9a2c 100%)",
-        "win_solid": "radial-gradient(ellipse 85% 90% at 50% 45%,#2f6c1a 0%,#3b7f22 55%,#4f9a2c 100%)",
-        "win_border": "2px solid #72c042",
-        "win_edge": "inset 0 0 18px rgba(150,230,90,.35),inset 0 0 0 1px rgba(10,50,5,.8)",
-        "win_shadow": "0 0 0 1px #143008,0 14px 34px rgba(0,0,0,.55)", "r_win": "2px",
-        "line": "rgba(190,250,140,.5)", "bdr": "rgba(190,240,150,.3)", "bdr_hi": "#b8ec70", "frame": "#72c042",
-        "panel": "rgba(10,50,5,.35)", "panel_bdr": "rgba(170,240,120,.28)",
-        "inset": "#1b440c", "inset_bdr": "#5aa032", "inset_sh": "inset 0 1px 3px rgba(0,20,0,.55)",
-        "code_bg": "rgba(5,40,0,.5)", "code_txt": "#e0f6cc",
-        "btn": ("radial-gradient(ellipse 55% 110% at 50% 55%,rgba(20,60,5,.42),transparent 70%),"
-                "linear-gradient(180deg,#3f8a1e 0%,#4a9a26 60%,#70c22e 100%)"),
-        "btn_bdr": "#1c4a08",
-        "btn_sh": "inset 0 1px 0 rgba(200,255,150,.5),inset 0 -2px 0 #88da3c,0 2px 3px rgba(0,0,0,.4)",
-        "btn_sh_hover": "inset 0 1px 0 rgba(220,255,180,.7),inset 0 -2px 0 #a4ee58,0 0 10px rgba(184,236,112,.45)",
-        "btn_txt": "#ffffff", "btn_txt2": "#f2ffe6", "btn_ac": "#e0ffb4", "btn_hover_bdr": "#b8ec70",
-        "btn_hover_txt": "#ffffff", "r_btn": "1px",
-        "sact": "linear-gradient(180deg,#d8fa9e,#86d03c)", "sact_bdr": "#eaffc8", "sact_txt": "#0c2404",
-        "tab_on_fill": "linear-gradient(180deg,#134606,#1c580a)", "tab_on_edge": "#0a2a02",
-        "tab_off_fill": "linear-gradient(180deg,#3e7f25,#4e9030)", "tab_off_edge": "#84c25c",
-        "tab_txt": "#ffffff",
-        "card_bg": "#1e4a0e", "card_bdr": "#72c042",
-        "card_foot": "linear-gradient(180deg,#408c22,#316f18)", "card_foot_bdr": "rgba(170,240,110,.4)",
-        "media_bg": "radial-gradient(ellipse at 50% 40%,#12280a,#040a02)", "rad": "2px",
-        "brand_grad": "linear-gradient(180deg,#ffffff 0%,#d4f2b0 100%)",
-        "scr_thumb": "linear-gradient(90deg,#c8f488,#6cb038)", "hl": "190,170,70",
-    },
-
-    # ---- Clear Grey ----------------------------------------------------------------------------------------
-    "grey": {**_DAWN,
-        "_label": "Clear Grey", "_meta": "#101113", "fx": "none",
-        "page_bg": "radial-gradient(ellipse 80% 45% at 50% -8%,rgba(150,154,160,.2),transparent 70%),#101113",
-        "page_txt": "#ececee", "page_mut": "#a6a8ac", "page_soft": "#cfd0d3", "page_faint": "#7a7c80",
-        "page_line": "rgba(200,204,210,.18)",
-        "page_ac": "#e0c48e", "page_ac2": "#f4e2b8", "page_ac3": "#a8905c", "page_ac_rgb": "224,196,142",
-        "txt": "#f4f4f6", "mut": "#b2b4b8", "faint": "#85878b",
-        "gold": "#e0c48e", "gold_2": "#f4e2b8", "gold_3": "#a8905c", "ac": "224,196,142", "on_ac": "#1a140a",
-        "fav": "#ee7088", "fav_rgb": "238,112,136",
-        "win": "radial-gradient(ellipse 85% 90% at 50% 45%,#44464a 0%,#505256 55%,#616367 100%)",
-        "win_solid": "radial-gradient(ellipse 85% 90% at 50% 45%,#44464a 0%,#505256 55%,#616367 100%)",
-        "win_border": "2px solid #8c8e92",
-        "win_edge": "inset 0 0 16px rgba(190,194,200,.3),inset 0 0 0 1px rgba(20,20,22,.8)",
-        "win_shadow": "0 0 0 1px #18191b,0 14px 34px rgba(0,0,0,.55)", "r_win": "2px",
-        "line": "rgba(200,204,210,.4)", "bdr": "rgba(200,204,210,.22)", "bdr_hi": "#e0c48e", "frame": "#8c8e92",
-        "panel": "rgba(0,0,0,.28)", "panel_bdr": "rgba(200,204,210,.2)",
-        "inset": "#2b2d31", "inset_bdr": "#6a6c70", "inset_sh": "inset 0 1px 3px rgba(0,0,0,.55)",
-        "code_bg": "rgba(0,0,0,.35)", "code_txt": "#dcdde0",
-        "btn": ("radial-gradient(ellipse 55% 110% at 50% 55%,rgba(20,20,20,.4),transparent 70%),"
-                "linear-gradient(180deg,#6a6c70,#4e5054)"),
-        "btn_bdr": "#2a2b2e",
-        "btn_sh": "inset 0 1px 0 rgba(255,255,255,.4),inset 0 -2px 0 #888a8e,0 2px 3px rgba(0,0,0,.4)",
-        "btn_sh_hover": "inset 0 1px 0 rgba(255,255,255,.55),inset 0 -2px 0 #a4a6aa,0 0 8px rgba(224,196,142,.35)",
-        "btn_txt": "#ffffff", "btn_txt2": "#f0f0f2", "btn_ac": "#f4e2b8", "btn_hover_bdr": "#e0c48e",
-        "btn_hover_txt": "#ffffff", "r_btn": "1px",
-        "sact": "linear-gradient(180deg,#f2dcae,#c8a468)", "sact_bdr": "#f8ead0", "sact_txt": "#1a140a",
-        "tab_on_fill": "linear-gradient(180deg,#202020,#323232)", "tab_on_edge": "#101010",
-        "tab_off_fill": "linear-gradient(180deg,#5a5a5a,#727272)", "tab_off_edge": "#9c9c9c",
-        "tab_txt": "#ffffff",
-        "card_bg": "#2e3034", "card_bdr": "#8c8e92",
-        "card_foot": "linear-gradient(180deg,#585a5e,#46484c)", "card_foot_bdr": "rgba(200,204,210,.3)",
-        "media_bg": "radial-gradient(ellipse at 50% 40%,#1c1e22,#08090a)", "rad": "2px",
-        "brand_grad": "linear-gradient(180deg,#ffffff 0%,#d0d2d6 100%)",
-        "scr_thumb": "linear-gradient(90deg,#d8dadf,#808286)", "hl": "196,156,104",
-    },
-
-    # ---- Clear Pink -------------------------------------------------------------------------------------------
-    "pink": {**_DAWN,
-        "_label": "Clear Pink", "_meta": "#1c0f1a", "scheme": "light", "fx": "none",
-        "page_bg": "radial-gradient(ellipse 80% 45% at 50% -8%,rgba(245,150,225,.22),transparent 70%),#1c0f1a",
-        "page_txt": "#f6e6f2", "page_mut": "#c8a0bc", "page_soft": "#e6c8dc", "page_faint": "#9a6e88",
-        "page_line": "rgba(255,160,230,.22)",
-        "page_ac": "#ff9ae0", "page_ac2": "#ffd0f2", "page_ac3": "#d060b0", "page_ac_rgb": "255,154,224",
-        "txt": "#5c2f40", "txt_hi": "#3a1424", "mut": "#86566a", "faint": "#a07688", "sel_txt": "#3a1424",
-        "gold": "#b02a8a", "gold_2": "#7e1a62", "gold_3": "#d060b0", "ac": "176,42,138", "on_ac": "#ffffff",
-        "ae": "122,58,176", "aether": "#7a3ab0",
-        "fav": "#c82a52", "fav_rgb": "200,42,82", "err": "#b3203c", "ok": "#1e7a46",
-        "win": "radial-gradient(ellipse 85% 90% at 50% 45%,#e5aada 0%,#ebb8e2 55%,#f3c9ec 100%)",
-        "win_solid": "radial-gradient(ellipse 85% 90% at 50% 45%,#e5aada 0%,#ebb8e2 55%,#f3c9ec 100%)",
-        "win_border": "2px solid #f8d4f2",
-        "win_edge": "inset 0 0 18px rgba(255,255,255,.4),inset 0 0 0 1px rgba(120,50,100,.55)",
-        "win_shadow": "0 0 0 1px #4a2040,0 14px 34px rgba(0,0,0,.5)", "r_win": "2px",
-        "line": "rgba(150,60,120,.45)", "bdr": "rgba(120,50,100,.3)", "bdr_hi": "rgba(176,42,138,.8)", "frame": "#f8d4f2",
-        "panel": "rgba(255,255,255,.3)", "panel_bdr": "rgba(120,50,100,.25)",
-        "inset": "#f8dcf2", "inset_bdr": "#c78cb8", "inset_sh": "inset 0 1px 3px rgba(110,40,90,.25)",
-        "code_bg": "rgba(120,50,100,.12)", "code_txt": "#5c2f40",
-        "btn": ("radial-gradient(ellipse 55% 110% at 50% 55%,rgba(160,30,120,.3),transparent 70%),"
-                "linear-gradient(180deg,#dc58be 0%,#ec72d4 60%,#fc92e8 100%)"),
-        "btn_bdr": "#9a3a84",
-        "btn_sh": "inset 0 1px 0 rgba(255,222,250,.7),inset 0 -2px 0 #ffb2ee,0 2px 3px rgba(0,0,0,.3)",
-        "btn_sh_hover": "inset 0 1px 0 rgba(255,235,252,.85),inset 0 -2px 0 #ffc6f4,0 0 10px rgba(255,140,230,.55)",
-        "btn_txt": "#ffffff", "btn_txt2": "#ffffff", "btn_ac": "#ffffff", "btn_hover_bdr": "#ffffff",
-        "btn_hover_txt": "#ffffff", "r_btn": "1px",
-        "sact": "linear-gradient(180deg,#ffe8a2,#f2b040)", "sact_bdr": "#fff4cc", "sact_txt": "#4a2208",
-        "tab_on_fill": "linear-gradient(180deg,#c84aa8,#d85cb8)", "tab_on_edge": "#9a2e80",
-        "tab_off_fill": "linear-gradient(180deg,#ff80dc,#ff9ae6)", "tab_off_edge": "#ffc8f2",
-        "tab_txt": "#ffffff",
-        "card_bg": "#c98cbc", "card_bdr": "#f8d4f2",
-        "card_foot": "linear-gradient(180deg,#f4c8ec,#e6aedb)", "card_foot_bdr": "rgba(120,50,100,.3)",
-        "media_bg": "radial-gradient(ellipse at 50% 40%,#2a1226,#0c050a)", "rad": "2px",
-        "brand_grad": "linear-gradient(180deg,#8e3a56 0%,#5c2236 100%)",
-        "scr_thumb": "linear-gradient(90deg,#ffb4ea,#c8509e)", "hl": "255,200,150",
-    },
-}
-
-
-def _theme_css() -> str:
-    """One block of CSS variables per theme (Dawn also answers to :root, so it is the default)."""
-    blocks = []
-    for name, vals in THEMES.items():
-        sel = ":root,[data-theme='dawn']" if name == "dawn" else f"[data-theme='{name}']"
-        decl = []
-        for key, val in vals.items():
-            if key.startswith("_"):
-                continue
-            decl.append(f"color-scheme:{val}" if key == "scheme" else f"--{key.replace('_', '-')}:{val}")
-        blocks.append(sel + "{" + ";".join(decl) + "}")
-    return "\n".join(blocks)
-
-
-THEME_LIST = [[name, v["_label"], v["_meta"]] for name, v in THEMES.items()]   # picker order
+# The finished stylesheet: base rules + the theme colour variables + the Classic-theme shapes
 CSS = CSS_BASE.strip() + "\n" + _theme_css() + "\n" + CLASSIC_CSS.strip()
 
-
-# ==============================================================================
-# Embedded display font (so the page makes ZERO network requests)
-# Cinzel (c) 2020 The Cinzel Project Authors (https://github.com/NDISCOVER/Cinzel)
-# Licensed under the SIL Open Font License 1.1 - https://scripts.sil.org/OFL
-# Subset to basic Latin; weight 600.
-# ==============================================================================
 
 FONT_CINZEL_B64 = (
     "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"
 )
+
 
 FONT_FACE_CSS = (
     "@font-face{font-family:'Cinzel';font-style:normal;font-weight:600;font-display:swap;"
     "src:url(data:font/woff2;base64," + FONT_CINZEL_B64 + ") format('woff2')}"
 )
 
-
-# ==============================================================================
-# JavaScript (runs inside the generated HTML)
-# ==============================================================================
 
 JS = r"""
 const $=id=>document.getElementById(id);
@@ -4508,19 +5272,44 @@ function findConflicts(terms){
   if(!out.length&&terms.length>2&&!possible(terms))out.push({idx:terms.map((t,i)=>i),msg:'These filters can\u2019t all be combined.',fixes:[]});
   return out;
 }
-function qchipsHtml(f,conf){
-  const si=SRCS.indexOf(curSource),inC=new Set(conf.flatMap(c=>c.idx));
+/* how many screenshots in the current folder one filter matches on its own */
+function termMatchCount(t){
+  const si=SRCS.indexOf(curSource);
+  let n=0;
+  for(let k=0;k<D.length;k++)if(D[k].s===si&&termTest(t,D[k]))n++;
+  return n;
+}
+/* the text inside a chip: a type label plus the value, or "Either"/"Leave out" with each option typed */
+function chipBodyHtml(t){
+  const alts=t.alts.map(describeAlt);
+  if(!t.neg&&alts.length===1)return '<b>'+esc(alts[0].t)+'</b><span class="ql">'+esc(alts[0].l)+'</span>';
   const seg=a=>'<span class="qseg"><em>'+esc(a.t)+'</em>'+esc(a.l)+'</span>';
-  return f.terms.map((t,i)=>{
-    let n=0;
-    for(let k=0;k<D.length;k++){const m=D[k];if(m.s===si&&termTest(t,m))n++;}
-    const alts=t.alts.map(describeAlt),clash=inC.has(i);
-    const inner=(t.neg||alts.length>1)
-      ?'<b>'+(t.neg?'Leave out':'Either')+'</b>'+alts.map(seg).join('<span class="qor">or</span>')
-      :'<b>'+esc(alts[0].t)+'</b><span class="ql">'+esc(alts[0].l)+'</span>';
-    const tip=clash?'This filter can never match together with another one \u2013 see the warning below':n?n.toLocaleString()+' screenshot'+(n===1?'':'s')+' match this filter on its own':'Nothing matches this filter on its own';
-    return '<span class="qchip'+(t.neg?' neg':'')+(n?'':' zero')+(clash?' clash':'')+'" title="'+esc(tip)+'">'+(clash?'<u class="qwarn">!</u>':'')+inner+'<i>'+n.toLocaleString()+'</i><button type="button" class="qx" data-i="'+i+'" aria-label="Remove this filter">&times;</button></span>';
-  }).join('');
+  return '<b>'+(t.neg?'Leave out':'Either')+'</b>'+alts.map(seg).join('<span class="qor">or</span>');
+}
+function chipTip(n,clash){
+  if(clash)return 'This filter can never match together with another one \u2013 see the warning below';
+  if(!n)return 'Nothing matches this filter on its own';
+  return n.toLocaleString()+' screenshot'+(n===1?'':'s')+' match this filter on its own';
+}
+function chipHtml(t,i,clash){
+  const n=termMatchCount(t);
+  const cls='qchip'+(t.neg?' neg':'')+(n?'':' zero')+(clash?' clash':'');
+  return '<span class="'+cls+'" title="'+esc(chipTip(n,clash))+'">'
+    +(clash?'<u class="qwarn">!</u>':'')+chipBodyHtml(t)+'<i>'+n.toLocaleString()+'</i>'
+    +'<button type="button" class="qx" data-i="'+i+'" aria-label="Remove this filter">&times;</button></span>';
+}
+function qchipsHtml(f,conf){
+  const inC=new Set(conf.flatMap(c=>c.idx));
+  return f.terms.map((t,i)=>chipHtml(t,i,inC.has(i))).join('');
+}
+/* a warning about filters that cannot work together, with one button per suggested fix */
+function fixButtonHtml(x){
+  return '<button type="button" class="qfix" data-kind="'+x.kind+'" data-i="'+x.i+'"'
+    +(x.raw!==undefined?' data-raw="'+esc(x.raw)+'"':'')+'>'+esc(x.label)+'</button>';
+}
+function noteHtml(c){
+  const fixes=c.fixes.length?'<span class="qfixes"><em>Fix:</em>'+c.fixes.map(fixButtonHtml).join('')+'</span>':'';
+  return '<div class="qnote"><u class="qwarn">!</u><span>'+esc(c.msg)+fixes+'</span></div>';
 }
 function renderQChips(){
   const f=compileQuery($('fq').value),strip=$('qstrip');
@@ -4528,7 +5317,7 @@ function renderQChips(){
   if(f){
     const conf=findConflicts(f.terms);
     h=qchipsHtml(f,conf);
-    notes=conf.map(c=>'<div class="qnote"><u class="qwarn">!</u><span>'+esc(c.msg)+(c.fixes.length?'<span class="qfixes"><em>Fix:</em>'+c.fixes.map(x=>'<button type="button" class="qfix" data-kind="'+x.kind+'" data-i="'+x.i+'"'+(x.raw!==undefined?' data-raw="'+esc(x.raw)+'"':'')+'>'+esc(x.label)+'</button>').join('')+'</span>':'')+'</span></div>').join('');
+    notes=conf.map(noteHtml).join('');
   }
   $('qchips').innerHTML=h+notes;
   strip.innerHTML=h?'<span class="qlbl">Filtering by</span>'+h+'<button type="button" class="qclear" id="qclear">Clear all</button>'+notes:'';
@@ -5654,172 +6443,6 @@ document.addEventListener('keydown',e=>{
 """
 
 
-# ==============================================================================
-# Privacy helper + optional thumbnails
-# ==============================================================================
-
-_MASK_WIN = re.compile(r"^([A-Za-z]:[\\/]+Users[\\/]+)[^\\/]+", re.IGNORECASE)
-_MASK_NIX = re.compile(r"^(/(?:home|Users)/)[^/]+")
-
-
-def mask_path(p: str) -> str:
-    """Hide the OS user name in text that ends up on screen."""
-    p = _MASK_WIN.sub(lambda m: m.group(1) + "\u2022\u2022\u2022", p or "")
-    return _MASK_NIX.sub(lambda m: m.group(1) + "\u2022\u2022\u2022", p)
-
-
-THUMB_PX = 720  # longest side of a preview image
-
-
-def _pillow():
-    try:
-        from PIL import Image  # optional: only used for previews
-        return Image
-    except Exception:
-        return None
-
-
-def thumb_fresh(src: Path, dst: Path) -> bool:
-    try:
-        return dst.stat().st_mtime >= src.stat().st_mtime
-    except OSError:
-        return False
-
-
-def make_thumb(src: Path, dst: Path, Image=None) -> bool:
-    Image = Image or _pillow()
-    if Image is None:
-        return False
-    tmp = dst.with_name(f"{dst.name}.{threading.get_ident()}.tmp")
-    try:
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        with Image.open(src) as im:
-            try:
-                im.draft("RGB", (THUMB_PX * 2, THUMB_PX * 2))  # JPEG: decode at reduced size
-            except Exception:
-                pass
-            im = im.convert("RGB")
-            im.thumbnail((THUMB_PX, THUMB_PX))
-            im.save(tmp, "JPEG", quality=80)
-        os.replace(tmp, dst)
-        return True
-    except Exception:
-        try:
-            tmp.unlink()
-        except OSError:
-            pass
-        return False
-
-
-def existing_thumb_keys(items: list, thumb_dir: Path) -> set:
-    return {it["key"] for it in items if thumb_fresh(it["full"], thumb_dir / f"{it['key']}.jpg")}
-
-
-def ensure_thumbs(items: list, thumb_dir: Path) -> None:
-    Image = _pillow()
-    made = skipped = failed = 0
-    total = len(items)
-    for i, it in enumerate(items, 1):
-        dst = thumb_dir / f"{it['key']}.jpg"
-        if thumb_fresh(it["full"], dst):
-            skipped += 1
-            continue
-        if make_thumb(it["full"], dst, Image):
-            made += 1
-        else:
-            failed += 1
-        if (made + failed) % 25 == 0:
-            print(f"\r  building previews {i}/{total} ...", end="", flush=True)
-    print(f"\r  previews: {made} new, {skipped} already cached, {failed} failed" + " " * 20)
-# ==============================================================================
-# HTML shell
-# ==============================================================================
-
-def _svg(size: int, body: str, sw: str = "2.1", extra: str = "") -> str:
-    return (
-        f"<svg width='{size}' height='{size}' viewBox='0 0 24 24' fill='none' stroke='currentColor' "
-        f"stroke-width='{sw}' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true' {extra}>{body}</svg>"
-    )
-
-
-ICONS = {
-    "ICO_X": _svg(15, "<line x1='18' y1='6' x2='6' y2='18'/><line x1='6' y1='6' x2='18' y2='18'/>", "2.3"),
-    "ICO_LAPTOP": _svg(14, "<path d='M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z'/>"),
-    "ICO_HDD": _svg(14, "<rect x='2' y='6' width='20' height='12' rx='2'/><circle cx='18' cy='12' r='1'/><line x1='6' y1='12' x2='13' y2='12'/>"),
-    "ICO_FILTER": _svg(16, "<polygon points='22 3 2 3 10 12.5 10 19 14 21 14 12.5 22 3'/>"),
-    "ICO_IM": _svg(16, "<rect x='3' y='3' width='8' height='8' rx='1.5'/><rect x='13' y='3' width='8' height='8' rx='1.5'/><rect x='3' y='13' width='8' height='8' rx='1.5'/><rect x='13' y='13' width='8' height='8' rx='1.5'/>"),
-    "ICO_EYE": _svg(16, "<path d='M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z'/><circle cx='12' cy='12' r='3'/>"),
-    "ICO_INFO": _svg(16, "<circle cx='12' cy='12' r='10'/><line x1='12' y1='16' x2='12' y2='12'/><line x1='12' y1='8' x2='12.01' y2='8'/>"),
-    "ICO_SL": _svg(17, "<line x1='4' y1='6' x2='20' y2='6'/><line x1='4' y1='12' x2='20' y2='12'/><line x1='4' y1='18' x2='20' y2='18'/><circle cx='9' cy='6' r='2' fill='#090d16'/><circle cx='15' cy='12' r='2' fill='#090d16'/><circle cx='8' cy='18' r='2' fill='#090d16'/>"),
-    "ICO_FS": _svg(15, "<polyline points='15 3 21 3 21 9'/><polyline points='9 21 3 21 3 15'/><line x1='21' y1='3' x2='14' y2='10'/><line x1='3' y1='21' x2='10' y2='14'/>", "2.3"),
-    "ICO_UP": _svg(18, "<line x1='12' y1='19' x2='12' y2='5'/><polyline points='5 12 12 5 19 12'/>", "2.4"),
-    "ICO_CAL": _svg(15, "<rect x='3' y='5' width='18' height='16' rx='2.5'/><line x1='3' y1='10' x2='21' y2='10'/><line x1='8' y1='3' x2='8' y2='7'/><line x1='16' y1='3' x2='16' y2='7'/>", "2"),
-    "ICO_REFRESH": _svg(13, "<polyline points='23 4 23 10 17 10'/><path d='M20.5 15a9 9 0 1 1-2.1-9.4L23 10'/>"),
-    "ICO_THEME": _svg(17, "<path d='M12 3a9 9 0 1 0 0 18c1.1 0 1.7-.8 1.7-1.7 0-.5-.3-.9-.5-1.3-.3-.4-.5-.8-.5-1.3 0-.9.7-1.6 1.6-1.6H17a4 4 0 0 0 4-4c0-4-4.1-8.1-9-8.1z'/><circle cx='7.6' cy='11.2' r='1.15' fill='currentColor'/><circle cx='10.6' cy='7.2' r='1.15' fill='currentColor'/><circle cx='15.4' cy='7.2' r='1.15' fill='currentColor'/>"),
-    "ICO_PLAY": _svg(13, "<polygon points='6 4 20 12 6 20 6 4' fill='currentColor'/>"),
-}
-
-CRYSTAL_MARK = (
-    "<svg width='34' height='34' viewBox='0 0 48 48' aria-hidden='true'>"
-    "<defs>"
-    "<linearGradient id='cgA' x1='0' y1='0' x2='1' y2='1'><stop offset='0' stop-color='#fff4d9'/><stop offset='.55' stop-color='#e0bd7a'/><stop offset='1' stop-color='#b98f4a'/></linearGradient>"
-    "<linearGradient id='cgB' x1='.2' y1='0' x2='.8' y2='1'><stop offset='0' stop-color='#d8f3ff'/><stop offset='.5' stop-color='#6cc8f0'/><stop offset='1' stop-color='#2a6fa3'/></linearGradient>"
-    "</defs>"
-    "<polygon points='24,3 36,17 24,45 12,17' fill='url(#cgB)'/>"
-    "<polygon points='24,3 36,17 24,24' fill='#fff' opacity='.38'/>"
-    "<polygon points='24,3 12,17 24,24' fill='#fff' opacity='.16'/>"
-    "<polygon points='12,17 24,24 24,45' fill='#06263f' opacity='.38'/>"
-    "<polygon points='36,17 24,24 24,45' fill='#06263f' opacity='.12'/>"
-    "<polygon points='24,3 36,17 24,45 12,17' fill='none' stroke='url(#cgA)' stroke-width='1.7' stroke-linejoin='round'/>"
-    "<path d='M12 17H36M24 3V45' stroke='url(#cgA)' stroke-width='.8' opacity='.7'/>"
-    "</svg>"
-)
-
-FAVICON_SVG = (
-    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'>"
-    "<defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop offset='0' stop-color='#f6deaa'/><stop offset='1' stop-color='#6cc8f0'/></linearGradient></defs>"
-    "<polygon points='16,2 26,12 21,30 11,30 6,12' fill='url(#g)' stroke='#b98f4a' stroke-width='1.2' stroke-linejoin='round'/></svg>"
-)
-
-# (left %, size px, duration s, delay s, drift px, gold?)
-_MOTES = [
-    (6, 3, 19, -2, 30, 0), (13, 2, 24, -11, -22, 1), (21, 3, 21, -6, 26, 0), (29, 2, 27, -16, -18, 0),
-    (37, 4, 23, -9, 34, 1), (45, 2, 26, -3, -30, 0), (53, 3, 20, -14, 22, 0), (61, 2, 25, -7, -26, 1),
-    (69, 3, 22, -18, 28, 0), (76, 2, 28, -5, -20, 0), (83, 4, 24, -12, 32, 1), (90, 2, 21, -8, -24, 0),
-    (95, 3, 26, -20, 18, 0), (50, 2, 30, -24, -34, 1),
-]
-
-
-def _motes_html() -> str:
-    return "".join(
-        f"<i class='{'g' if g else ''}' style='--x:{x}%;--s:{s}px;--d:{d}s;--dl:{dl}s;--dx:{dx}px'></i>"
-        for x, s, d, dl, dx, g in _MOTES
-    )
-
-
-def _theme_chips_html() -> str:
-    chips = []
-    for tid, label, _meta in THEME_LIST:
-        chips.append(
-            f"<button type='button' class='tchip' data-t='{tid}' aria-pressed='false' onclick=\"pickTheme('{tid}',event)\">"
-            f"<span class='tc-win' data-theme='{tid}'><i class='tc-t1'></i><i class='tc-t2'></i>"
-            f"<i class='tc-l1'></i><i class='tc-l2'></i><i class='tc-b'></i></span>"
-            f"<span class='tc-name'>{html.escape(label)}</span></button>"
-        )
-    return "".join(chips)
-
-
-def _dp(k: str, label: str, extra: str = "") -> str:
-    return (
-        f"<div class='dp{extra}' id='dp-{k}'>"
-        f"<span class='dp-lbl'>{label}</span>"
-        f"<input id='f{k}' type='hidden' value=''>"
-        f"<button type='button' class='dp-btn' id='dp-{k}-btn' onclick=\"dpToggle('{k}')\">{ICONS['ICO_CAL']}<span id='dp-{k}-txt' class='dp-txt'>Any date</span></button>"
-        f"<div class='dp-pop hid' id='dp-{k}-pop' onclick='event.stopPropagation()'></div>"
-        f"</div>"
-    )
-
-
 HTML_TEMPLATE = r"""<!DOCTYPE html>
 <html lang='en' data-theme='dawn'><head><meta charset='utf-8'>
 <meta name='viewport' content='width=device-width,initial-scale=1'>
@@ -6018,543 +6641,6 @@ __CSS__</style></head>
 <script>__JS__</script>
 </body></html>
 """
-
-_TOKEN = re.compile(r"__([A-Z0-9_]+)__")
-
-
-def _fill(template: str, mapping: dict[str, str]) -> str:
-    """Single-pass token replacement: inserted text is never re-scanned."""
-    return _TOKEN.sub(lambda m: mapping.get(m.group(1), m.group(0)), template)
-
-
-def _js_json(obj) -> str:
-    """JSON that is safe inside a <script> element (no raw '<' ever)."""
-    return json.dumps(obj, ensure_ascii=True, separators=(",", ":")).replace("<", "\\u003c")
-
-
-def build_viewer_html(
-    local_folder: Path | None,
-    local_items: list,
-    backup_folder: Path | None,
-    backup_items: list,
-    is_served: bool = False,
-    thumb_keys: set | None = None,
-    thumb_dir_name: str = "",
-) -> str:
-    keys = thumb_keys or set()
-    raw = []
-    locator = _PatchLocator() if SHOW_PATCHES else None
-    used_exp: set = set()   # expansions that appear in your screenshots (only their logos are embedded)
-    for src_idx, items in ((0, local_items), (1, backup_items)):
-        for it in items:
-            row = [it["key"], it["rel"], it["ts"], src_idx]
-            flags = (1 if it["key"] in keys else 0) | (2 if it.get("ftime") else 0)  # 1 = preview exists, 2 = date from file
-            pidx = locator.index(it["ts"]) if locator else -1                          # row in PATCH_TABLE
-            if flags or pidx >= 0:
-                row.append(flags)
-            if pidx >= 0:
-                row.append(pidx)
-                used_exp.add(PATCH_TABLE[pidx][2])
-            raw.append(row)
-
-    meta = {
-        "local": {"folder": str(local_folder) if local_folder else "", "count": len(local_items), "days": day_count(local_items)},
-        "backup": {
-            "folder": str(backup_folder) if backup_folder else "",
-            "count": len(backup_items),
-            "days": day_count(backup_items),
-        },
-    }
-    prefixes = [folder_uri_prefix(local_folder), folder_uri_prefix(backup_folder)]
-
-    sp = _script_path()
-    script_info = {
-        "name": sp.name if sp else "",
-        "stem": _unversioned(sp.stem) if sp else "ffxiv_screenshot_viewer",
-        "version": __version__,
-    }
-    py = "python" if os.name == "nt" else "python3"   # macOS / Linux have no plain `python`
-    cmd = f'{py} "{sp}" --serve' if sp else f"{py} ffxiv_screenshot_viewer.py --serve"
-    cmd_shown = f'{py} "{mask_path(str(sp))}" --serve' if sp else cmd
-
-    head_js = (
-        "'use strict';"
-        f"const RAW={_js_json(raw)};"
-        f"const PATCHES={_js_json(patch_rows_for_js() if SHOW_PATCHES else [])};"
-        f"const XLOGOS={_js_json(logos_for_js(used_exp))};"
-        f"const META={_js_json(meta)};"
-        f"const LABELS={_js_json([LABEL_LOCAL, LABEL_BACKUP])};"
-        f"const PFX={_js_json(prefixes)};"
-        f"const IS_SERVED={'true' if is_served else 'false'};"
-        f"const THUMB_DIR={_js_json(urllib.parse.quote(thumb_dir_name))};"
-        f"const SCRIPT_INFO={_js_json(script_info)};"
-        f"const THEMES_META={_js_json(THEME_LIST)};"
-        f"const PY_SRC={_js_json(get_script_source())};\n"
-    )
-    # Served mode: the path modal gets "Apply Now" and hides the --serve hint.
-    extra_js = ""
-    if is_served:
-        extra_js = "document.getElementById('papply').classList.remove('hid');\n"
-
-    mapping = {
-        "TITLE": html.escape(PAGE_TITLE),
-        "FAVICON": "data:image/svg+xml," + urllib.parse.quote(FAVICON_SVG),
-        "CSS": CSS.strip(),
-        "JS": head_js + extra_js + JS.strip(),
-        "MOTES": _motes_html(),
-        "CRYSTAL": CRYSTAL_MARK,
-        "BRAND_EYEBROW": html.escape(BRAND_EYEBROW),
-        "BRAND_TITLE": html.escape(BRAND_TITLE),
-        "BRAND_SUB_HTML": (f"<div class='brand-sub'>{html.escape(BRAND_SUB)}</div>" if BRAND_SUB.strip() else ""),
-        "VERSION": html.escape(__version__),
-        "RELEASE_DATE": html.escape(RELEASE_DATE),
-        "CREDIT_AUTHOR": html.escape(CREDIT_AUTHOR),
-        "CREDIT_SERVER": html.escape(CREDIT_SERVER),
-        "LOCAL_COUNT": str(len(local_items)),
-        "LOCAL_DAYS": str(meta["local"]["days"]),
-        "BACKUP_COUNT": str(len(backup_items)),
-        "LOCAL_FOLDER": html.escape(mask_path(str(local_folder))) if local_folder else "No folder set yet",
-        "LABEL_LOCAL": html.escape(LABEL_LOCAL),
-        "LABEL_BACKUP": html.escape(LABEL_BACKUP),
-        "BACKUP_FOLDER": html.escape(mask_path(str(backup_folder))) if backup_folder else "Not set / not connected",
-        "GEN": html.escape(datetime.now().strftime("%b %d, %Y \u00b7 %H:%M")),
-        "DP_FROM": _dp("from", "From date"),
-        "DP_TO": _dp("to", "To date", " right"),
-        "SCRIPT_CMD": html.escape(cmd_shown),
-        "SCRIPT_CMD_FULL": html.escape(cmd),
-        "FONT_FACE": FONT_FACE_CSS,
-        "CMD_CLASS": "hid" if is_served else "",
-        "THEME_IDS": _js_json([t[0] for t in THEME_LIST]),
-        "THEME_CHIPS": _theme_chips_html(),
-    }
-    mapping.update(ICONS)
-    return _fill(HTML_TEMPLATE, mapping)
-
-
-# ==============================================================================
-# Live server (--serve)
-# ==============================================================================
-
-def _write_atomic(path: Path, text: str) -> None:
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
-
-
-class _QuietServer(ThreadingHTTPServer):
-    daemon_threads = True
-    allow_reuse_address = True
-
-    def handle_error(self, request, client_address):  # aborted lazy-loads are normal; stay silent
-        exc = sys.exc_info()[1]
-        if isinstance(exc, (ConnectionError, TimeoutError)):
-            return
-        super().handle_error(request, client_address)
-
-
-def run_server(local_folder, backup_folder, local_items, backup_items, out_path, port, open_browser, thumb_dir):
-    lock = threading.Lock()
-    gen_sem = threading.Semaphore(2)  # at most 2 previews generated at once: gentle on old CPUs
-    dialog_queue: queue.Queue = queue.Queue()
-    dialog_busy = threading.Event()
-    state = {
-        "local_folder": local_folder, "backup_folder": backup_folder,
-        "local_items": local_items, "backup_items": backup_items,
-        "lookup": {}, "html": b"",
-    }
-
-    def rebuild():
-        everything = state["local_items"] + state["backup_items"]
-        state["lookup"] = {it["key"]: it["full"] for it in everything}
-        # With Pillow installed every card gets an on-demand preview; otherwise only already-cached ones.
-        keys = set(state["lookup"]) if _pillow() else existing_thumb_keys(everything, thumb_dir)
-        state["html"] = build_viewer_html(
-            state["local_folder"], state["local_items"], state["backup_folder"], state["backup_items"],
-            is_served=True, thumb_keys=keys, thumb_dir_name=thumb_dir.name,
-        ).encode("utf-8")
-
-    rebuild()
-
-    httpd = None
-    chosen_port = port
-    for candidate in range(port, port + 20):
-        try:
-            httpd = _QuietServer(("127.0.0.1", candidate), None)  # handler assigned below
-            chosen_port = candidate
-            break
-        except OSError:
-            continue
-    if httpd is None:
-        print(f"  ! Could not open a local port in {port}-{port + 19}. Close the other viewer and try again.")
-        return
-    allowed_hosts = {f"127.0.0.1:{chosen_port}", f"localhost:{chosen_port}"}
-    allowed_origins = {f"http://{h}" for h in allowed_hosts}
-
-    class Handler(BaseHTTPRequestHandler):
-        protocol_version = "HTTP/1.1"  # keep-alive: much faster for hundreds of thumbnails
-
-        def log_message(self, fmt, *args):
-            pass
-
-        def _send(self, code: int, body: bytes = b"", ctype: str = "text/plain; charset=utf-8", extra: dict | None = None):
-            self.send_response(code)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(body)))
-            for k, v in (extra or {}).items():
-                self.send_header(k, v)
-            self.end_headers()
-            if body and self.command != "HEAD":
-                self.wfile.write(body)
-
-        def _json(self, code: int, payload: dict):
-            self._send(code, json.dumps(payload).encode("utf-8"), "application/json; charset=utf-8", {"Cache-Control": "no-store"})
-
-        def _host_ok(self) -> bool:
-            return self.headers.get("Host", "").lower() in allowed_hosts
-
-        def do_GET(self):
-            if not self._host_ok():
-                self._send(403, b"Forbidden")
-                return
-            path = urllib.parse.urlparse(self.path).path
-            if path in ("/", f"/{out_path.name}"):
-                with lock:
-                    body = state["html"]
-                self._send(200, body, "text/html; charset=utf-8", {"Cache-Control": "no-store"})
-                return
-            if path.startswith("/img/"):
-                with lock:
-                    img = state["lookup"].get(path[5:])
-                if not img:
-                    self._send(404, b"Not found")
-                    return
-                try:
-                    st = img.stat()
-                    etag = f'W/"{st.st_size:x}-{int(st.st_mtime):x}"'
-                    if self.headers.get("If-None-Match") == etag:
-                        self._send(304, b"", "text/plain", {"ETag": etag})
-                        return
-                    ctype = mimetypes.guess_type(str(img))[0] or "application/octet-stream"
-                    with open(img, "rb") as fh:
-                        self.send_response(200)
-                        self.send_header("Content-Type", ctype)
-                        self.send_header("Content-Length", str(st.st_size))
-                        self.send_header("ETag", etag)
-                        self.send_header("Cache-Control", "private, max-age=86400")
-                        self.end_headers()
-                        shutil.copyfileobj(fh, self.wfile, 256 * 1024)
-                except OSError:
-                    self._send(404, b"Not found")
-                return
-            if path.startswith("/thumb/"):
-                key = path[7:]
-                with lock:
-                    src = state["lookup"].get(key)
-                if not src:
-                    self._send(404, b"Not found")
-                    return
-                dst = thumb_dir / f"{key}.jpg"
-                try:
-                    if not thumb_fresh(src, dst):
-                        with gen_sem:
-                            if not thumb_fresh(src, dst) and not make_thumb(src, dst):
-                                self._send(404, b"No preview")
-                                return
-                    st = dst.stat()
-                    etag = f'W/"{st.st_size:x}-{int(st.st_mtime):x}"'
-                    if self.headers.get("If-None-Match") == etag:
-                        self._send(304, b"", "text/plain", {"ETag": etag})
-                        return
-                    with open(dst, "rb") as fh:
-                        self.send_response(200)
-                        self.send_header("Content-Type", "image/jpeg")
-                        self.send_header("Content-Length", str(st.st_size))
-                        self.send_header("ETag", etag)
-                        self.send_header("Cache-Control", "private, max-age=86400")
-                        self.end_headers()
-                        shutil.copyfileobj(fh, self.wfile, 256 * 1024)
-                except OSError:
-                    self._send(404, b"Not found")
-                return
-            self._send(404, b"Not found")
-
-        def do_POST(self):
-            # Anti-CSRF / DNS-rebinding: right Host, same Origin, and a header no foreign page can send.
-            origin = self.headers.get("Origin")
-            if not self._host_ok() or (origin and origin not in allowed_origins) or self.headers.get("X-Viewer") != "1":
-                self._json(403, {"ok": False, "error": "Forbidden"})
-                return
-            path = urllib.parse.urlparse(self.path).path
-            try:
-                length = int(self.headers.get("Content-Length", "0"))
-                body = json.loads(self.rfile.read(length).decode("utf-8") or "{}") if length else {}
-            except Exception as exc:
-                self._json(400, {"ok": False, "error": f"Invalid request: {exc}"})
-                return
-
-            if path == "/api/browse":
-                if dialog_busy.is_set():
-                    self._json(200, {"ok": False, "error": "A folder dialog is already open - check your taskbar."})
-                    return
-                reply: queue.Queue = queue.Queue(maxsize=1)
-                dialog_queue.put((str(body.get("initial") or ""), reply))
-                try:
-                    folder, err = reply.get(timeout=300)
-                except queue.Empty:
-                    folder, err = "", "The folder dialog timed out."
-                self._json(200, {"ok": bool(folder), "folder": folder, "error": err})
-                return
-
-            if path == "/api/rescan":
-                with lock:
-                    lf, bf = state["local_folder"], state["backup_folder"]
-                li, bi = scan_screenshots(lf, "local", (thumb_dir,)), scan_screenshots(bf, "backup", (thumb_dir,))
-                with lock:
-                    state["local_items"], state["backup_items"] = li, bi
-                    rebuild()
-                self._json(200, {"ok": True, "local": len(li), "backup": len(bi)})
-                return
-
-            if path == "/api/set-folder":
-                slot = body.get("slot")
-                folder_str = _clean(str(body.get("folder") or ""))
-                if slot not in ("local", "backup"):
-                    self._json(400, {"ok": False, "error": "Invalid folder target."})
-                    return
-                if not folder_str:
-                    self._json(400, {"ok": False, "error": "The folder path is empty."})
-                    return
-                target = _as_path(folder_str)
-                if not _is_dir(target):
-                    self._json(200, {"ok": False, "error": f"That folder does not exist: {folder_str}"})
-                    return
-                target = _resolve(target)
-                items = scan_screenshots(target, slot, (thumb_dir,))
-                with lock:
-                    if slot == "local":
-                        state["local_folder"], state["local_items"] = target, items
-                    else:
-                        state["backup_folder"], state["backup_items"] = target, items
-                    rebuild()
-                    cur_l = str(state["local_folder"]) if state["local_folder"] else ""
-                    cur_b = str(state["backup_folder"]) if state["backup_folder"] else ""
-                saved = False
-                sp = _script_path()
-                if sp is not None:
-                    try:
-                        src = sp.read_text(encoding="utf-8-sig")
-                        new_src, ok = apply_dir_placeholders(src, cur_l if slot == "local" else "", cur_b if slot == "backup" else "")
-                        if ok and new_src != src:
-                            _write_atomic(sp, new_src)
-                        saved = ok
-                    except OSError:
-                        saved = False
-                self._json(200, {"ok": True, "count": len(items), "saved": saved})
-                return
-
-            self._json(404, {"ok": False, "error": "Not found"})
-
-    httpd.RequestHandlerClass = Handler
-    url = f"http://127.0.0.1:{chosen_port}/"
-    print(f"Serving viewer              : {url}   (Ctrl+C to stop)")
-    thread = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.2}, daemon=True)
-    thread.start()
-    if open_browser:
-        try:
-            webbrowser.open(url)
-        except Exception:
-            pass
-    try:
-        # Native dialogs must run on the main thread, so the main thread serves them.
-        while thread.is_alive():
-            try:
-                initial, reply = dialog_queue.get(timeout=0.25)
-            except queue.Empty:
-                continue
-            dialog_busy.set()
-            try:
-                result = open_native_folder_dialog(initial)
-            except Exception as exc:
-                result = ("", f"Folder dialog failed: {exc}")
-            finally:
-                dialog_busy.clear()
-            try:
-                reply.put_nowait(result)
-            except queue.Full:
-                pass
-    except KeyboardInterrupt:
-        print("\nStopped.")
-    finally:
-        httpd.shutdown()
-        httpd.server_close()
-
-
-# ==============================================================================
-# main
-# ==============================================================================
-
-def _own_console() -> bool:
-    """True when this script was launched by double-clicking it in Windows Explorer.
-
-    Looks at the real parent process (Explorer, directly or through the `py` launcher), so running
-    it from a terminal is never mistaken for a double-click. Any problem -> False (safe default).
-    """
-    if os.name != "nt":
-        return False
-    try:
-        import ctypes
-        from ctypes import wintypes
-
-        class _PE(ctypes.Structure):
-            _fields_ = [
-                ("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
-                ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
-                ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", ctypes.c_long), ("dwFlags", wintypes.DWORD),
-                ("szExeFile", ctypes.c_wchar * 260),
-            ]
-
-        k32 = ctypes.windll.kernel32
-        k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
-        k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
-        k32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PE)]
-        k32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PE)]
-        k32.CloseHandle.argtypes = [wintypes.HANDLE]
-        snap = k32.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
-        if not snap or snap == wintypes.HANDLE(-1).value:
-            return False
-        procs: dict[int, tuple[int, str]] = {}
-        try:
-            entry = _PE()
-            entry.dwSize = ctypes.sizeof(_PE)
-            ok = k32.Process32FirstW(snap, ctypes.byref(entry))
-            while ok:
-                procs[entry.th32ProcessID] = (entry.th32ParentProcessID, entry.szExeFile.lower())
-                ok = k32.Process32NextW(snap, ctypes.byref(entry))
-        finally:
-            k32.CloseHandle(snap)
-        pid = os.getpid()
-        for _ in range(4):
-            parent = procs.get(pid, (0, ""))[0]
-            name = procs.get(parent, (0, ""))[1]
-            if name == "explorer.exe":
-                return True
-            if name in ("py.exe", "pyw.exe", "python.exe", "pythonw.exe"):  # launcher / venv shim: look one level up
-                pid = parent
-                continue
-            return False
-        return False
-    except Exception:
-        return False
-
-
-def pick_output_path(notes: list[str]) -> Path | None:
-    name = output_name()
-    first = resolve_output_path()
-    sp = _script_path()
-    candidates = [first]
-    for base in ((sp.parent if sp else Path.cwd()), Path.home(), Path(tempfile.gettempdir())):
-        c = base / name
-        if c not in candidates:
-            candidates.append(c)
-    for c in candidates:
-        try:
-            c.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(dir=str(c.parent), prefix=".ffxiv_"):
-                pass
-            if c != first:
-                notes.append(f"Could not write to {first.parent}; using {c.parent} instead.")
-            return c
-        except OSError:
-            continue
-    return None
-
-
-def main(argv: list[str] | None = None) -> int:
-    for stream in (sys.stdout, sys.stderr):
-        try:
-            stream.reconfigure(errors="replace")
-        except Exception:
-            pass
-
-    ap = argparse.ArgumentParser(description="Build the FFXIV screenshot viewer (standalone HTML).")
-    ap.add_argument("local", nargs="?", help="main screenshot folder (overrides SCREENSHOT_DIR)")
-    ap.add_argument("backup", nargs="?", help="backup folder, e.g. on an external drive (overrides BACKUP_SCREENSHOT_DIR)")
-    ap.add_argument("--serve", action="store_true", help="serve the viewer locally (native folder picker, Apply Now, Rescan)")
-    ap.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"port for --serve (default {DEFAULT_PORT})")
-    ap.add_argument("--no-open", action="store_true", help="do not open the browser automatically")
-    ap.add_argument("--open", action="store_true", help="open the generated HTML in your browser")
-    ap.add_argument("--thumbs", action="store_true", help="build small preview images (needs Pillow): much lighter on old computers")
-    ap.add_argument("--no-subfolders", action="store_true", help="only scan the folder itself, not its sub-folders")
-    ap.add_argument("--version", action="version", version=f"FFXIV Screenshot Viewer {__version__} ({RELEASE_DATE})")
-    args = ap.parse_args(argv)
-    if args.no_subfolders:
-        global SCAN_SUBFOLDERS
-        SCAN_SUBFOLDERS = False
-    double_clicked = _own_console()
-
-    notes: list[str] = []
-    local_folder = resolve_screenshot_dir(args.local, notes)
-    backup_folder = resolve_backup_dir(local_folder, args.backup, notes)
-    out_path = pick_output_path(notes)
-    if out_path is None:
-        print("  ! Could not write the viewer anywhere. Set OUTPUT_HTML to a writable folder.")
-        return 1
-    thumb_dir = out_path.with_name(_unversioned(out_path.stem) + "_thumbs")
-    local_items = scan_screenshots(local_folder, "local", (thumb_dir,))
-    backup_items = scan_screenshots(backup_folder, "backup", (thumb_dir,))
-    everything = local_items + backup_items
-
-    if args.thumbs:
-        if _pillow() is None:
-            notes.append("--thumbs needs the Pillow package:  python -m pip install pillow   (continuing without previews)")
-        else:
-            ensure_thumbs(everything, thumb_dir)
-    cached = existing_thumb_keys(everything, thumb_dir)
-
-    html_out = build_viewer_html(local_folder, local_items, backup_folder, backup_items,
-                                 thumb_keys=cached, thumb_dir_name=thumb_dir.name)
-    try:
-        _write_atomic(out_path, html_out)
-    except OSError as exc:
-        print(f"  ! Could not write {out_path}: {exc}")
-        return 1
-
-    for n in notes:
-        print(f"  ! {n}")
-    print(f"FFXIV Screenshot Viewer v{__version__}")
-    print(f"{LABEL_LOCAL:<28}: {local_folder or 'Not set'} ({len(local_items)} images)")
-    print(f"{LABEL_BACKUP:<28}: {backup_folder or 'Not set / not connected'} ({len(backup_items)} images)")
-    print(f"{'Viewer written to':<28}: {out_path}")
-    if cached:
-        print(f"{'Preview images':<28}: {len(cached)} cached in {thumb_dir.name}")
-
-    if args.serve:
-        run_server(local_folder, backup_folder, local_items, backup_items, out_path, args.port, not args.no_open, thumb_dir)
-    elif (args.open or double_clicked) and not args.no_open:
-        try:
-            webbrowser.open(out_path.as_uri())
-        except Exception:
-            pass
-    return 0
-
-
-def _entry() -> None:
-    code = 0
-    try:
-        code = main()
-    except SystemExit as exc:
-        code = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
-    except KeyboardInterrupt:
-        code = 0
-    except Exception:
-        traceback.print_exc()
-        code = 1
-    if _own_console():  # double-clicked: keep the window open so messages can be read
-        try:
-            input("\nPress Enter to close...")
-        except Exception:
-            pass
-    sys.exit(code)
 
 
 if __name__ == "__main__":
