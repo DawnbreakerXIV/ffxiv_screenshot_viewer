@@ -75,6 +75,8 @@ Type a patch, an expansion, a month, a year, a weekday or part of a file name. T
 | `7.58` | screenshots from that patch |
 | `6.x` or `endwalker` or `EW` | every Endwalker patch (abbreviations: `ARR`, `HW`, `SB`/`StB`, `ShB`, `EW`, `DT`, `EC`) |
 | `7.5x` | every 7.5x patch |
+| `6.0 to 6.5`, `2019 to 2021`, `EW to DT` | everything from one patch, year or expansion to the other, both included |
+| `after 6.3`, `before 2020` | everything after or before that patch or year, not including it |
 | `december`, `2024`, `sunday`, `20`, `10:30` | a month, year, weekday, day of the month or time |
 | `endwalker, december` | Endwalker screenshots taken in December |
 | `heavensward or stormblood, 2019` | either expansion, but only from 2019 |

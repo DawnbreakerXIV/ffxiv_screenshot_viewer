@@ -5076,11 +5076,16 @@ function reorderGrid(order){
      anything else -> file name, expansion name, patch name
    ,  separates filters and ALL of them must match       "endwalker, december"
    or (or |) inside a filter means either                "heavensward or stormblood, 2019"
-   -  (or "not") in front of a filter leaves it out      "-december"                                    */
+   -  (or "not") in front of a filter leaves it out      "-december"
+   to / - between two patches or two years is a range    "6.0 to 6.5", "2019 to 2021", "EW to DT"
+   after / before a patch or year                        "after 6.3", "before 2020"
+   since / until: the same, but the patch or year counts "since 6.3", "until 2020"                    */
 const MONTHS_L=MONTHS.map(text=>text.toLowerCase()),WEEKDAYS_L=WEEKDAYS.map(text=>text.toLowerCase());
 /* common abbreviations of the expansion names */
 const EXP_ALIAS=new Map([['arr','A Realm Reborn'],['hw','Heavensward'],['sb','Stormblood'],['stb','Stormblood'],['shb','Shadowbringers'],['ew','Endwalker'],['dt','Dawntrail'],['ec','Evercold']]);
 function wordType(word){
+  if(word.indexOf('pr:')===0)return 'prange';                // a patch range, made by collapseRanges()
+  if(word.indexOf('yr:')===0)return 'yrange';                // a year range, made by collapseRanges()
   if(/^\d+\.x?$/.test(word))return 'exp';                    // 6.x  (or "6.")
   if(/^\d+\.\d+x$/.test(word))return 'prefix';               // 7.5x
   if(/^\d+\.\d+[a-z]?$/.test(word))return 'patch';           // 7.58, 2.0b
@@ -5100,9 +5105,60 @@ function shotDateParts(shot){
   }
   return shot.qi;
 }
+/* ---- ranges: "6.0 to 6.5", "2022 to 2024", "after 6.3", "before 7.0" ----
+   A range is turned into one internal word, "pr:<first>:<last>:<label>" for patches (positions in PATCHES)
+   or "yr:<first>:<last>:<label>" for years, so everything after parsing treats it like any other word. */
+const PATCH_POS=new Map(PATCHES.map((patch,pos)=>[String(patch[0]).toLowerCase(),pos]));
+const patchPos=shot=>{if(shot.pi===undefined)shot.pi=shot.pt?PATCH_POS.get(String(shot.pt[0]).toLowerCase()):-1;return shot.pi;};
+const rangeBounds=word=>{const parts=word.split(':');return [+parts[1],+parts[2]];};
+const rangeLabel=word=>word.split(':').slice(3).join(':').replace(/_/g,' ');
+function patchSpan(word){          // first and last position in PATCHES that a patch word covers, or null
+  if(!/^(exp|prefix|patch|alias)$/.test(wordType(word)))return null;
+  let first=-1,last=-1;
+  PATCHES.forEach((patch,pos)=>{if(slotWord(word,{},{p:patch},'row')){if(first<0)first=pos;last=pos;}});
+  return first<0?null:[first,last];
+}
+const yearSpan=word=>wordType(word)==='year'?[+word,+word]:null;
+function makeRange(op,from,to){    // op is "to", "after", "before", "since" or "until"; returns an internal range word or null
+  const patchFrom=patchSpan(from),yearFrom=yearSpan(from),patchTo=to&&patchSpan(to),yearTo=to&&yearSpan(to);
+  const build=(prefix,first,last,label)=>prefix+':'+first+':'+last+':'+label.replace(/ /g,'_');
+  if(op==='to'){
+    const label=from+' to '+to;
+    if(patchFrom&&patchTo){const first=Math.min(patchFrom[0],patchTo[0]),last=Math.max(patchFrom[1],patchTo[1]);return build('pr',first,last,label);}
+    if(yearFrom&&yearTo)return build('yr',Math.min(yearFrom[0],yearTo[0]),Math.max(yearFrom[1],yearTo[1]),label);
+    return null;
+  }
+  const label=op+' '+from;
+  if(patchFrom){
+    if(op==='after')return build('pr',patchFrom[1]+1,PATCHES.length-1,label);
+    if(op==='before')return build('pr',0,patchFrom[0]-1,label);
+    return op==='since'?build('pr',patchFrom[0],PATCHES.length-1,label):build('pr',0,patchFrom[1],label);     // since / until count the patch itself
+  }
+  if(yearFrom){
+    if(op==='after')return build('yr',yearFrom[0]+1,9999,label);
+    if(op==='before')return build('yr',0,yearFrom[0]-1,label);
+    return op==='since'?build('yr',yearFrom[0],9999,label):build('yr',0,yearFrom[0],label);
+  }
+  return null;
+}
+function collapseRanges(words){    // swaps range wording inside one option for a single range word
+  const out=[];
+  for(let pos=0;pos<words.length;pos++){
+    const word=words[pos],dash=/^([^-\u2013]+)[-\u2013]([^-\u2013]+)$/.exec(word);
+    let made=null,used=0;
+    if(/^(after|before|since|until)$/.test(word)&&pos+1<words.length){made=makeRange(word,words[pos+1]);used=1;}
+    else if(words[pos+1]==='to'&&pos+2<words.length){made=makeRange('to',word,words[pos+2]);used=2;}
+    else if(dash)made=makeRange('to',dash[1],dash[2]);
+    if(made){out.push(made);pos+=used;}else out.push(word);
+  }
+  out.src=words.join(' ');         // keeps what was typed, for the "remove this option" fix
+  return out;
+}
 function wordMatch(shot,word){
   const kind=wordType(word),info=shotDateParts(shot);
   switch(kind){
+    case 'prange':{const bounds=rangeBounds(word),pos=patchPos(shot);return pos>=bounds[0]&&pos<=bounds[1];}
+    case 'yrange':{const bounds=rangeBounds(word),year=+info.yr;return year>0&&year>=bounds[0]&&year<=bounds[1];}
     case 'exp':case 'prefix':case 'patch':{
       if(!shot.pt)return false;
       const patchNo=String(shot.pt[0]).toLowerCase();
@@ -5117,6 +5173,17 @@ function wordMatch(shot,word){
   }
   return searchText(shot).indexOf(word)>=0;
 }
+/* "7.58 or before 7.58" says the same as "until 7.58": join such a pair into the one range */
+function mergeAlternatives(alts){
+  for(let i=0;i<alts.length;i++)for(let j=0;j<alts.length;j++){
+    if(i===j)continue;
+    const merged=mergedRange({neg:false,alts:[alts[i]]},{neg:false,alts:[alts[j]]});
+    if(!merged)continue;
+    const words=collapseRanges(merged.split(' '));
+    alts[Math.min(i,j)]=words;alts.splice(Math.max(i,j),1);
+    return mergeAlternatives(alts);
+  }
+}
 function parseQuery(raw){
   const terms=[];
   raw.split(',').forEach(piece=>{
@@ -5126,9 +5193,10 @@ function parseQuery(raw){
     if(negMatch){neg=true;txt=negMatch[1].trim();}
     const alts=[];
     fold(txt).split(/\s*\|\s*|\s+or\s+/).forEach(alternative=>{
-      const words=alternative.trim().split(/\s+/).filter(Boolean);
+      const words=collapseRanges(alternative.trim().split(/\s+/).filter(Boolean));
       if(words.length)alts.push(words);
     });
+    mergeAlternatives(alts);
     if(alts.length)terms.push({raw:piece.trim(),neg:neg,alts:alts});
   });
   return terms;
@@ -5148,6 +5216,8 @@ function describeWord(word){
   switch(wordType(word)){
     case 'exp':{const expNo=word.split('.')[0],row=PATCHES.find(patch=>String(patch[0]).split('.')[0]===expNo);return {t:'Expansion',l:(row?row[1]+' ('+expNo+'.x)':expNo+'.x')};}
     case 'alias':return {t:'Expansion',l:EXP_ALIAS.get(word)};
+    case 'prange':return {t:'Patch',l:rangeLabel(word)};
+    case 'yrange':return {t:'Year',l:rangeLabel(word)};
     case 'prefix':return {t:'Patch',l:'all '+word.slice(0,-1)+'x patches'};
     case 'patch':{const row=PATCHES.find(patch=>String(patch[0]).toLowerCase()===word);return {t:'Patch',l:row?row[0]+' \u00b7 '+row[2]:word};}
     case 'time':return {t:'Time',l:word};
@@ -5186,13 +5256,14 @@ function dayTable(){
   }
   _days=days;return days;
 }
-const isRowWord=word=>{const kind=wordType(word);return kind==='exp'||kind==='alias'||kind==='prefix'||kind==='patch'||(kind==='text'&&word.length>=3&&PATCHES.some(patch=>fold(patch[1]).indexOf(word)>=0||fold(patch[2]).indexOf(word)>=0));};
-const isDateWord=word=>/^(year|month|weekday|day)$/.test(wordType(word));
+const isRowWord=word=>{const kind=wordType(word);return kind==='exp'||kind==='prange'||kind==='alias'||kind==='prefix'||kind==='patch'||(kind==='text'&&word.length>=3&&PATCHES.some(patch=>fold(patch[1]).indexOf(word)>=0||fold(patch[2]).indexOf(word)>=0));};
+const isDateWord=word=>/^(year|yrange|month|weekday|day)$/.test(wordType(word));
 function slotWord(word,day,row,only){      // true / false for what we can judge, true for what we can't
   const kind=wordType(word);
   if(isRowWord(word)&&only!=='date'){
     if(!row)return false;
     const patchNo=String(row.p[0]).toLowerCase();
+    if(kind==='prange'){const bounds=rangeBounds(word),pos=PATCH_POS.get(patchNo);return pos>=bounds[0]&&pos<=bounds[1];}
     if(kind==='exp')return patchNo.split('.')[0]===word.split('.')[0];
     if(kind==='prefix')return patchNo.indexOf(word.slice(0,-1))===0;
     if(kind==='patch')return patchNo===word;
@@ -5200,6 +5271,7 @@ function slotWord(word,day,row,only){      // true / false for what we can judge
     return fold(row.p[1]).indexOf(word)>=0||fold(row.p[2]).indexOf(word)>=0;
   }
   if(isDateWord(word)&&only!=='row'){
+    if(kind==='yrange'){const bounds=rangeBounds(word);return +day.yr>=bounds[0]&&+day.yr<=bounds[1];}
     return kind==='year'?day.yr===word:kind==='month'?MONTHS_L[day.mon].indexOf(word)===0:kind==='weekday'?WEEKDAYS_L[day.wd].indexOf(word)===0:day.dom===+word;
   }
   return true;
@@ -5249,7 +5321,15 @@ function conflictMessage(terms){
   return terms.map(term=>(term.neg?'not ':'')+lab(term)).join(' and ')+' can\u2019t be combined.';
 }
 const quoteText=text=>'\u201c'+text+'\u201d',qlab=term=>quoteText(term.alts.map(words=>describeAlt(words).l).join(' or '));
-const rawOf=(neg,alts)=>(neg?'-':'')+alts.map(words=>words.join(' ')).join(' or ');
+const rawOf=(neg,alts)=>(neg?'-':'')+alts.map(words=>words.src||words.join(' ')).join(' or ');
+/* "7.58, before 7.58" -> "until 7.58": a plain value plus an after/before range that starts exactly at that value */
+function mergedRange(plain,range){
+  const single=term=>!term.neg&&term.alts.length===1&&term.alts[0].length===1?term.alts[0][0]:null;
+  const value=single(plain),rangeWord=single(range);
+  if(!value||!rangeWord||wordType(rangeWord)==='text'||!/^(pr|yr):/.test(rangeWord))return null;
+  const label=rangeLabel(rangeWord),parts=/^(after|before) (.+)$/.exec(label);
+  return parts&&parts[2]===value?(parts[1]==='after'?'since ':'until ')+value:null;
+}
 function findConflicts(terms){
   const out=[],bad=new Set();
   const removeFix=i=>({label:'Remove '+(terms[i].neg?'the leave-out ':'')+qlab(terms[i]),kind:'term',i:i});
@@ -5258,7 +5338,11 @@ function findConflicts(terms){
     if(bad.has(i))continue;
     for(let j=i+1;j<terms.length;j++){
       if(bad.has(j))continue;
-      if(!possible([terms[i],terms[j]]))out.push({idx:[i,j],msg:conflictMessage([terms[i],terms[j]]),fixes:[removeFix(i),removeFix(j)]});
+      if(!possible([terms[i],terms[j]])){
+        const fixes=[removeFix(i),removeFix(j)],merged=mergedRange(terms[i],terms[j])||mergedRange(terms[j],terms[i]);
+        if(merged)fixes.push({label:'Merge into '+quoteText(merged),kind:'merge',i:i,j:j,raw:merged});
+        out.push({idx:[i,j],msg:conflictMessage([terms[i],terms[j]]),fixes:fixes});
+      }
     }
   }
   /* an option inside an "either" that the other filters rule out, e.g. "dawntrail or endwalker, -ew" */
@@ -5310,7 +5394,7 @@ function filterChipsHtml(matcher,conf){
 }
 /* a warning about filters that cannot work together, with one button per suggested fix */
 function fixButtonHtml(fix){
-  return '<button type="button" class="qfix" data-kind="'+fix.kind+'" data-i="'+fix.i+'"'
+  return '<button type="button" class="qfix" data-kind="'+fix.kind+'" data-i="'+fix.i+'"'+(fix.j!==undefined?' data-j="'+fix.j+'"':'')
     +(fix.raw!==undefined?' data-raw="'+esc(fix.raw)+'"':'')+'>'+esc(fix.label)+'</button>';
 }
 function noteHtml(conflict){
@@ -5336,7 +5420,14 @@ function renderFilterChips(){
   if(!matcher)return;
   let keep=[];
   if(removeBtn)keep=matcher.terms.filter((term,i)=>i!==+removeBtn.dataset.i).map(term=>term.raw);
-  else if(fixBtn)keep=matcher.terms.map((term,i)=>i!==+fixBtn.dataset.i?term.raw:fixBtn.dataset.kind==='alt'?fixBtn.dataset.raw:null).filter(rawText=>rawText!==null);
+  else if(fixBtn){
+    const kind=fixBtn.dataset.kind,first=+fixBtn.dataset.i,second=+fixBtn.dataset.j;
+    keep=matcher.terms.map((term,i)=>{
+      if(i===first)return kind==='term'?null:fixBtn.dataset.raw;        // an "alt" or "merge" fix puts new text in place of this filter
+      if(kind==='merge'&&i===second)return null;
+      return term.raw;
+    }).filter(rawText=>rawText!==null);
+  }
   setTimeout(()=>{$('fq').value=keep.join(', ');applyFilters();},0);   // after the click has finished, so the filter pop-up stays open
 }));
 function computeVisible(order){
