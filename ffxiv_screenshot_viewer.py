@@ -127,6 +127,7 @@ BACKUP_SCREENSHOT_DIR = ""   # optional second folder (external drive, NAS, back
 OUTPUT_HTML = ""             # where to write the viewer; empty = next to this script
 SCAN_SUBFOLDERS = True       # also include screenshots that sit inside sub-folders
 SHOW_PATCHES = True          # label every screenshot with the game patch it was taken in
+AUTO_LOAD_FAVOURITES = True  # pick up the newest ffxiv_favourites_*.json (next to this script or in Downloads) each run
 
 # Patch labels compare the time in each file name (your computer's clock) with the GMT patch timeline.
 SCREENSHOT_TIMEZONE = ""            # "" = this computer's timezone; or "UTC", "+01:00", "-05:00", "Europe/Lisbon"
@@ -496,6 +497,59 @@ def resolve_output_path() -> Path:
         return _resolve(p if p.suffix.lower() in (".html", ".htm") else p / name)
     sp = _script_path()
     return (sp.parent if sp else Path.cwd()) / name
+
+
+# ==============================================================================
+# Saved favourites
+# ==============================================================================
+
+def _linux_downloads_folder(home: Path) -> Path | None:
+    """The Downloads folder a Linux desktop has set, which may have a translated name (for example ~/Descargas)."""
+    value = os.environ.get("XDG_DOWNLOAD_DIR")
+    if not value:
+        try:
+            for line in (home / ".config" / "user-dirs.dirs").read_text(encoding="utf-8").splitlines():
+                m = re.match(r'\s*XDG_DOWNLOAD_DIR\s*=\s*"(.*)"', line)
+                if m:
+                    value = m.group(1)
+        except OSError:
+            return None       # not a Linux desktop, or the file is missing
+    if not value:
+        return None
+    return Path(value.replace("$HOME", str(home))).expanduser()
+
+
+def find_favourites_file() -> dict | None:
+    """Newest ffxiv_favourites_*.json saved by the viewer, looked for next to this script and in the Downloads folder.
+
+    Returns {"id", "name", "favourites"} for the page to add to the browser's favourites, or None.
+    The id comes from the file's contents, so the page can tell it has already loaded this exact file.
+    """
+    if not AUTO_LOAD_FAVOURITES:
+        return None
+    sp = _script_path()
+    home = Path.home()
+    folders = [sp.parent if sp else Path.cwd(), home / "Downloads"]
+    folders += [Path(d) / "Downloads" for d in sorted(glob.glob(glob.escape(str(home)) + os.sep + "OneDrive*"))]   # OneDrive keeps Downloads here
+    xdg = _linux_downloads_folder(home)
+    if xdg:
+        folders.append(xdg)
+    found = []
+    for folder in folders:
+        try:
+            for path in folder.glob("ffxiv_favourites_*.json"):
+                found.append((path.stat().st_mtime, path))
+        except OSError:
+            continue    # the folder does not exist or cannot be read
+    for _, path in sorted(found, key=lambda item: item[0], reverse=True):
+        try:
+            raw = path.read_bytes()
+            data = json.loads(raw.decode("utf-8"))
+        except (OSError, ValueError):
+            continue    # unreadable or not JSON: try the next newest file
+        if isinstance(data, dict) and data.get("app") == "ffxiv-screenshot-viewer" and isinstance(data.get("favourites"), list):
+            return {"id": hashlib.sha1(raw).hexdigest()[:12], "name": path.name, "favourites": data["favourites"]}
+    return None
 
 
 # ==============================================================================
@@ -1856,6 +1910,7 @@ def build_viewer_html(
         f"const IS_SERVED={'true' if is_served else 'false'};"
         f"const THUMB_DIR={_js_json(urllib.parse.quote(thumb_dir_name))};"
         f"const SCRIPT_INFO={_js_json(script_info)};"
+        f"const FAV_FILE={_js_json(find_favourites_file())};"
         f"const THEMES_META={_js_json(THEME_LIST)};"
         f"const PY_SRC={_js_json(get_script_source())};\n"
     )
@@ -4014,6 +4069,9 @@ body::before{ /* faint starfield (Dawn only) */
 @keyframes riseIn{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
 @keyframes sepIn{from{opacity:0;transform:translateX(-10px)}to{opacity:1;transform:none}}
 @keyframes dpIn{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:none}}
+@keyframes heartOff{0%{-webkit-mask-image:var(--heart-f);mask-image:var(--heart-f);color:var(--fav);transform:scale(1);opacity:1}45%{-webkit-mask-image:var(--heart-f);mask-image:var(--heart-f);color:var(--fav);transform:scale(.4);opacity:.2}46%{-webkit-mask-image:var(--heart-o);mask-image:var(--heart-o);color:var(--mut);transform:scale(.7);opacity:.4}100%{-webkit-mask-image:var(--heart-o);mask-image:var(--heart-o);color:var(--mut);transform:scale(1);opacity:1}}
+@keyframes markPop{0%{transform:scale(0)}60%{transform:scale(1.8)}100%{transform:scale(1)}}
+@keyframes statusIn{from{opacity:0}to{opacity:1}}
 @keyframes heart{0%{transform:scale(1)}35%{transform:scale(1.55)}100%{transform:scale(1)}}
 @keyframes ping{0%{transform:scale(.4);opacity:.9}100%{transform:scale(2.4);opacity:0}}
 @keyframes sheen{0%{transform:translateX(-130%) skewX(-18deg);opacity:0}15%{opacity:1}85%{opacity:1}100%{transform:translateX(330%) skewX(-18deg);opacity:0}}
@@ -4305,8 +4363,19 @@ html:not(.ff) .seg[data-mode='backup']>button.act .src-cnt{background:rgba(var(-
 .dp-link:hover{color:var(--txt-hi);background:rgba(var(--ae),.14)}
 
 /* ================= STATUS + GRID ================= */
-.status-strip{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin:14px 2px 12px;font-size:12.5px;color:var(--page-mut);letter-spacing:.02em}
+.status-strip{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin:14px 2px 12px;min-height:29px;font-size:12.5px;color:var(--page-mut);letter-spacing:.02em}   /* as tall as the favourites buttons, so the page doesn't jump between tabs */
 .status-strip strong{color:var(--page-ac2);font-variant-numeric:tabular-nums}
+.status-right{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.fav-tools{display:flex;align-items:center;gap:8px;white-space:nowrap}
+.tab-fade{transition:opacity .45s var(--ease)}
+.tab-fade.fade{opacity:0;pointer-events:none}
+.tab-fade.off{display:none}
+#sort-fav{display:inline-block;vertical-align:bottom;overflow:hidden;white-space:pre;max-width:140px;transition:opacity .45s var(--ease),max-width .45s var(--ease)}   /* closes up as it fades, so the text beside it glides instead of jumping */
+#sort-fav.fade{max-width:0}
+#sort-fav.off{display:none}
+.status-strip .bump{animation:statusIn .5s var(--ease)}
+.fav-unsaved{font-size:12px;font-weight:700;color:var(--page-ac2)}
+.vtab.unsaved>span::after{content:'';display:inline-block;width:6px;height:6px;margin-left:8px;border-radius:50%;background:var(--page-ac2);vertical-align:calc(.36em - 3px);animation:markPop .4s var(--ease)}
 
 .ss-grid{display:grid;grid-template-columns:repeat(var(--cols,3),minmax(0,1fr));gap:14px}
 .ss-card{
@@ -4394,7 +4463,11 @@ html:not(.ff) .seg>button{padding:0 28px}   /* Dawn's tabs are plain rectangles:
 .fav-btn:hover{color:var(--fav);transform:scale(1.15)}
 .fav-btn.fav,.fav-on .heart{color:var(--fav)}
 .fav-btn.fav::before,.fav-on .heart::before{-webkit-mask-image:var(--heart-f);mask-image:var(--heart-f);filter:drop-shadow(0 0 6px rgba(var(--fav-rgb),.55))}
+.fav-mark{display:none;position:absolute;top:17%;right:12%;box-sizing:border-box;width:5px;height:5px;border-radius:50%;pointer-events:none}
+.fav-btn.unsaved-add .fav-mark{display:block;background:var(--txt);animation:markPop .4s var(--ease)}
+.fav-btn.unsaved-rm .fav-mark{display:block;border:1.5px solid var(--txt);animation:markPop .4s var(--ease)}
 .fav-btn.pop::before{animation:heart .5s var(--ease)}
+.fav-btn.unpop::before{animation:heartOff .4s var(--ease)}      /* shrinks away, then the outline grows back */
 .fav-btn.pop::after{content:"";position:absolute;inset:6px;border-radius:50%;border:1.5px solid var(--fav);animation:ping .6s var(--ease) forwards;pointer-events:none}
 .heart{display:inline-flex;vertical-align:-3px;margin-right:6px}
 .heart::before{width:15px;height:15px}
@@ -4700,7 +4773,7 @@ FONT_FACE_CSS = (
 
 JS = r"""
 const $=id=>document.getElementById(id);
-const FAV_KEY='ffxiv_ss_favs_v1',PREFS_KEY='ffxiv_ss_prefs_v3';
+const FAV_KEY='ffxiv_ss_favs_v1',FAV_FILES_KEY='ffxiv_ss_favfiles_v1',FAV_SAVED_KEY='ffxiv_ss_favsaved_v1',PREFS_KEY='ffxiv_ss_prefs_v3';
 const MONTHS=['January','February','March','April','May','June','July','August','September','October','November','December'];
 const WEEKDAYS=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
 const MON3=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
@@ -4775,6 +4848,8 @@ let curSource='local',curTab='all';
 let curIndex=0,lightboxList=[],fromImm=false,isAuto=false,slideshowTimer=null,resetZoom=null,zoomLevel=1;
 let FAV=new Set();
 try{FAV=new Set(JSON.parse(getStored(FAV_KEY)||'[]'));}catch(e){}
+let savedFavs=new Set();         // the favourites as they were when last saved to, or loaded from, a file
+try{savedFavs=new Set(JSON.parse(getStored(FAV_SAVED_KEY)||'[]'));}catch(e){/* nothing saved yet */}
 let immersionAutoRotate=true,immersionInspect=true,immersionSeconds=8,immersionCount=12,immersionSavedScroll=0;
 let immersionPool=[],immersionQueue=[],immersionPanels=[],immersionErrors=0,immersionIdleTimer=null;
 
@@ -4784,7 +4859,7 @@ function syncLock(){document.body.classList.toggle('lock',OVS.some(id=>!$(id).cl
 function showOverlay(id){$(id).classList.remove('hid');syncLock();}
 function hideOverlay(id){$(id).classList.add('hid');syncLock();}
 
-function toast(msg,bad){
+function toast(msg,bad,ms){
   let box=$('toast');
   if(!box){box=document.createElement('div');box.id='toast';box.setAttribute('role','status');document.body.appendChild(box);}
   box.textContent=msg;
@@ -4792,7 +4867,7 @@ function toast(msg,bad){
   void box.offsetWidth;
   box.classList.add('show');
   clearTimeout(box._t);
-  box._t=setTimeout(()=>box.classList.remove('show'),bad?5200:3000);
+  box._t=setTimeout(()=>box.classList.remove('show'),ms||(bad?5200:3000));
 }
 
 /* ---------- prefs ---------- */
@@ -4954,12 +5029,36 @@ function favCount(){
   for(let i=0;i<SHOTS.length;i++){if(SHOTS[i].s===sourceIdx&&FAV.has(SHOTS[i].k))count++;}
   return count;
 }
-function updateFavCount(){setNum($('fav-count'),favCount());}
+function updateFavCount(){setNum($('fav-count'),favCount());updateSaveReminder();}
+/* how many favourites were added or removed since the last save to a file (or load from one) */
+function unsavedChanges(){
+  let changes=0;
+  FAV.forEach(key=>{if(!savedFavs.has(key))changes++;});
+  savedFavs.forEach(key=>{if(!FAV.has(key))changes++;});
+  return changes;
+}
+function rememberSaved(keys){
+  savedFavs=new Set(keys);
+  setStored(FAV_SAVED_KEY,JSON.stringify([...savedFavs]));
+  KEYMAP.forEach((card,key)=>paintFav(card,FAV.has(key)));
+  updateSaveReminder();
+}
+function updateSaveReminder(){
+  const changes=unsavedChanges();
+  $('fav-unsaved').textContent=changes?changes.toLocaleString()+' change'+(changes===1?'':'s')+' not saved to a file yet':'';
+  $('fav-save').classList.toggle('act',changes>0);
+  $('tab-fav').classList.toggle('unsaved',changes>0);
+}
 function paintFav(card,isFav){
   const button=card.querySelector('.fav-btn');
   if(!button)return;
   button.classList.toggle('fav',isFav);
   button.setAttribute('aria-pressed',isFav?'true':'false');
+  /* a faint marker on the heart when it differs from the saved favourites file: filled dot = added since, ring = removed since */
+  const differs=savedFavs.has(card.dataset.k)!==isFav;
+  button.classList.toggle('unsaved-add',differs&&isFav);
+  button.classList.toggle('unsaved-rm',differs&&!isFav);
+  button.title=differs?(isFav?'Favourite (not in your saved file yet)':'Removed since you last saved'):'Favourite';
   return button;
 }
 function toggleFav(key){
@@ -4969,7 +5068,11 @@ function toggleFav(key){
   const card=KEYMAP.get(key);
   if(card){
     const button=paintFav(card,isFav);
-    if(isFav&&button){button.classList.remove('pop');void button.offsetWidth;button.classList.add('pop');setTimeout(()=>button.classList.remove('pop'),700);}
+    if(button){
+      const kind=isFav?'pop':'unpop';
+      button.classList.remove('pop','unpop');void button.offsetWidth;button.classList.add(kind);
+      setTimeout(()=>button.classList.remove(kind),700);
+    }
   }
   updateFavCount();
   updateModalFavButton();
@@ -4984,6 +5087,72 @@ function updateModalFavButton(){
   $('mfav-lbl').classList.toggle('is-on',isFav);
 }
 
+/* ---------- back up and restore favourites ----------
+   Favourites live in this browser only, so they can be saved to a small file and loaded back later
+   (new browser, cleared site data, or screenshots moved to another folder).
+   Each entry keeps the screenshot's id and its file name: on loading, the id is used if that screenshot
+   is here, otherwise the file name, which is what lets favourites survive a folder move. */
+function saveFavouritesFile(){
+  const byKey=new Map(SHOTS.map(shot=>[shot.k,shot]));
+  const list=[...FAV].map(key=>{const shot=byKey.get(key);return shot?{k:key,n:shot.n}:{k:key};});
+  if(!list.length&&!unsavedChanges()){toast('No favourites to save yet');return;}
+  const now=new Date(),stamp=now.getFullYear()+'-'+pad2(now.getMonth()+1)+'-'+pad2(now.getDate());
+  downloadText(JSON.stringify({app:'ffxiv-screenshot-viewer',format:1,favourites:list},null,1),'ffxiv_favourites_'+stamp+'.json');
+  rememberSaved(FAV);
+  toast('Saved '+list.length.toLocaleString()+' favourite'+(list.length===1?'':'s'));
+}
+/* Adds a list of saved favourites to the current ones; returns how many were new and how many were found by file name. */
+function mergeFavourites(entries){
+  const byKey=new Set(SHOTS.map(shot=>shot.k)),byName=new Map();
+  SHOTS.forEach(shot=>{if(!byName.has(shot.n))byName.set(shot.n,[]);byName.get(shot.n).push(shot.k);});
+  const before=FAV.size,fromFile=new Set(savedFavs);
+  let byFileName=0;
+  entries.forEach(entry=>{
+    if(!entry||typeof entry.k!=='string')return;
+    if(byKey.has(entry.k)){FAV.add(entry.k);fromFile.add(entry.k);}
+    else if(entry.n&&byName.has(entry.n)){byName.get(entry.n).forEach(key=>{FAV.add(key);fromFile.add(key);});byFileName++;}
+    else{FAV.add(entry.k);fromFile.add(entry.k);}   // not found right now; kept in case the file comes back
+  });
+  saveFav();
+  rememberSaved(fromFile);
+  KEYMAP.forEach((card,key)=>paintFav(card,FAV.has(key)));
+  updateFavCount();updateModalFavButton();
+  if(curTab==='fav')applyFilters();
+  return {added:FAV.size-before,byFileName:byFileName};
+}
+function favouritesSummary(total,result){
+  return total.toLocaleString()+' favourite'+(total===1?'':'s')+' ('+result.added.toLocaleString()+' new'+(result.byFileName?', '+result.byFileName.toLocaleString()+' found by file name':'')+')';
+}
+function loadFavouritesFile(input){
+  const file=input.files&&input.files[0];
+  input.value='';
+  if(!file)return;
+  const reader=new FileReader();
+  reader.onload=()=>{
+    let entries=null;
+    try{
+      const data=JSON.parse(reader.result);
+      if(data&&data.app==='ffxiv-screenshot-viewer'&&Array.isArray(data.favourites))entries=data.favourites;
+    }catch(e){/* not JSON at all */}
+    if(!entries){toast('That file is not a favourites file from this viewer',true);return;}
+    toast('Loaded '+favouritesSummary(entries.length,mergeFavourites(entries)));
+  };
+  reader.onerror=()=>toast('Could not read that file',true);
+  reader.readAsText(file);
+}
+/* The script looks for the newest saved favourites file each time it runs and puts it in FAV_FILE.
+   Each file is added once per browser (its id is remembered), so favourites you remove later stay removed. */
+function autoLoadFavourites(){
+  if(!FAV_FILE)return;
+  let done=[];
+  try{done=JSON.parse(getStored(FAV_FILES_KEY)||'[]');}catch(e){/* no readable list: treat the file as new */}
+  if(done.indexOf(FAV_FILE.id)>=0)return;
+  const result=mergeFavourites(FAV_FILE.favourites);
+  done.push(FAV_FILE.id);
+  setStored(FAV_FILES_KEY,JSON.stringify(done.slice(-20)));
+  toast('Loaded '+favouritesSummary(FAV_FILE.favourites.length,result)+' from '+FAV_FILE.name,false,8000);   // longer than usual, as nobody asked for this one
+}
+
 /* ---------- grid ---------- */
 let domIdx=[],visIdx=[],visSet=new Set(),seps=[],lastSepSig='',flipAnims=[],rndOrder=null;
 const sortCache={};
@@ -4996,7 +5165,7 @@ function cardDateHtml(shot){
 }
 function cardFootHtml(shot){
   const patch=shot.pt?'<span class="ss-patch" title="'+esc(patchLine(shot))+'">'+esc(shot.pt[0])+'</span>':'';
-  const fav='<button type="button" class="fav-btn" aria-pressed="false" aria-label="Toggle favourite" title="Favourite"></button>';
+  const fav='<button type="button" class="fav-btn" aria-pressed="false" aria-label="Toggle favourite" title="Favourite"><i class="fav-mark"></i></button>';
   return '<div class="ss-foot" title="'+esc(shot.h)+'">'+cardDateHtml(shot)+patch+fav+'</div>';
 }
 function cardHtml(shot,i){
@@ -5014,7 +5183,7 @@ function buildGrid(){
   domIdx=SHOTS.map((_,i)=>i);
   visIdx=domIdx.slice();
   visSet=new Set(visIdx);
-  FAV.forEach(key=>{const card=KEYMAP.get(key);if(card)paintFav(card,true);});
+  new Set([...FAV,...savedFavs]).forEach(key=>{const card=KEYMAP.get(key);if(card)paintFav(card,FAV.has(key));});
 }
 
 $('grid').addEventListener('load',e=>{if(e.target.tagName==='IMG')e.target.classList.add('ld');},true);
@@ -5571,9 +5740,28 @@ function updateEmptyState(count){
 
 /* "12 screenshots" + "Newest first" line above the grid */
 function updateStatus(count){
-  $('status-count').innerHTML='<strong>'+count.toLocaleString()+'</strong> screenshot'+(count===1?'':'s');
   const sortValue=$('fsort').value;
-  $('status-sort').textContent=(sortValue==='old'?'Oldest first':sortValue==='rnd'?'Random':'Newest first')+(curTab==='fav'?' \u00b7 Favourites only':'');
+  setStatusText('status-count','<strong>'+count.toLocaleString()+'</strong> screenshot'+(count===1?'':'s'));
+  showFavTools(curTab==='fav');
+  setStatusText('sort-label',sortValue==='old'?'Oldest first':sortValue==='rnd'?'Random':'Newest first');
+}
+/* Save / Load favourites and the "Favourites only" note fade in and out together; once faded out they are taken out of
+   the layout, so nothing else on the line moves while they fade */
+let favToolsTimer=0;
+function showFavTools(show){
+  const boxes=[$('fav-tools'),$('sort-fav')];
+  clearTimeout(favToolsTimer);
+  if(show){boxes.forEach(box=>box.classList.remove('off'));void boxes[0].offsetWidth;boxes.forEach(box=>box.classList.remove('fade'));return;}
+  if(boxes[0].classList.contains('off'))return;
+  boxes.forEach(box=>box.classList.add('fade'));
+  favToolsTimer=setTimeout(()=>boxes.forEach(box=>box.classList.add('off')),REDUCE?0:460);
+}
+/* changes a line of the status strip and lets it fade in, but only when its text really changed */
+function setStatusText(id,html){
+  const el=$(id);
+  if(el.innerHTML===html)return;
+  el.innerHTML=html;
+  el.classList.remove('bump');void el.offsetWidth;el.classList.add('bump');
 }
 
 /* the one place that re-runs everything after a search, sort, tab, date or favourite change */
@@ -6517,6 +6705,7 @@ document.addEventListener('keydown',e=>{
   applyCols(initCols,true);
   updateSourceHeader();
   setNum($('fav-count'),favCount());
+  updateSaveReminder();
   syncFullscreenButton();
   if(IS_SERVED)$('btn-rescan').classList.remove('hid');
   $('view-tabs').dataset.mode='all';
@@ -6536,6 +6725,7 @@ document.addEventListener('keydown',e=>{
     ['src-switch','view-tabs','pslot-sw'].forEach(id=>resizeObserver.observe($(id)));
   }
   if(document.fonts&&document.fonts.ready)document.fonts.ready.then(()=>{cardFoot=null;syncCardSize();moveAllIndicators();});
+  autoLoadFavourites();
 })();
 """
 
@@ -6631,7 +6821,7 @@ __CSS__</style></head>
   </div>
 </nav>
 
-<div class='status-strip'><span id='status-count'></span><span id='status-sort'></span></div>
+<div class='status-strip'><span id='status-count'></span><span class='status-right'><span id='fav-tools' class='fav-tools tab-fade fade off'><span id='fav-unsaved' class='fav-unsaved'></span><button type='button' class='sbtn' id='fav-save' onclick='saveFavouritesFile()' title='Save your favourites as a small file you can keep'>Save favourites</button><button type='button' class='sbtn' onclick="$('fav-file').click()" title='Load favourites from a file saved earlier'>Load favourites</button><input type='file' id='fav-file' class='hid' accept='.json,application/json' onchange='loadFavouritesFile(this)'></span><span id='status-sort'><span id='sort-label'></span><span id='sort-fav' class='tab-fade fade off'> &middot; Favourites only</span></span></span></div>
 <div id='qstrip' class='qchips qstrip hid'></div>
 <main id='grid' class='ss-grid'></main>
 <div id='empty' class='empty-box hid'></div>
@@ -6655,6 +6845,7 @@ __CSS__</style></head>
       <li><b>Switch sources</b> with the pill at the top to flip between your two folders.</li>
       <li><b>Change Folder</b> &rarr; paste a full path &rarr; <b>Download .py File</b>, run it, refresh. With <code>--serve</code> you get a real folder dialog and an instant <b>Apply Now</b>.</li>
       <li><b>Sub-folders</b> are included. <b>Dates</b> come from the file name (<code>ffxiv_&hellip;</code>, <code>FINAL FANTASY XIV Online_&hellip;</code> and similar); a file with no date in its name uses its modified date, shown in <i>italics</i>.</li>
+      <li><b>Favourites</b> are kept in this browser. On the Favourites tab, <b>Save favourites</b> writes them to a small file and <b>Load favourites</b> reads one back, for a new browser or after moving your screenshots. When you run the script, the newest saved file next to it or in your Downloads folder is loaded for you. A dot on the Favourites tab means some changes are not saved to a file yet.</li>
       <li><b>Shortcuts:</b> <kbd>&larr;</kbd> <kbd>&rarr;</kbd> (or <kbd>A</kbd> <kbd>D</kbd>) step through the lightbox (or shuffle the immersion wall), <kbd>Space</kbd> slideshow, <kbd>F</kbd> fullscreen, <kbd>R</kbd> reset zoom, <kbd class='k-mod'>Ctrl</kbd>+<kbd>C</kbd> copy image, <kbd>/</kbd> search, <kbd>B</kbd> privacy blur, <kbd>Esc</kbd> close.</li>
     </ol>
     <div class='guide-box'><b>Credits:</b> made by <b>__CREDIT_AUTHOR__</b> of <b>__CREDIT_SERVER__</b>, built with the help of <b>Claude</b> (Anthropic).</div>

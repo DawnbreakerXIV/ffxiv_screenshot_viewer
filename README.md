@@ -59,7 +59,7 @@ Tip: in File Explorer, click the folder's address bar and copy what is shown.
 ### 5. Using the gallery
 
 - **Click** a screenshot to open it. Use the arrow keys (or **A** and **D**) to move through them, **Esc** to close.
-- **Click the ♥** to mark a favourite.
+- **Click the ♥** to mark a favourite. Favourites are kept in your browser. On the Favourites tab, **Save favourites** writes them to a small file and **Load favourites** brings them back, for example in a new browser or after moving your screenshots. Each time you run the script it also looks for your newest saved file, next to the script or in your Downloads folder, and adds it for you. Turn that off with `AUTO_LOAD_FAVOURITES` at the top of the script. A small dot on the Favourites tab, and a note beside the Save button, tell you when you have changes that aren't saved to a file yet. On the heart of each screenshot, a tiny dot means it was favourited since your last save, and a tiny ring means it was un-favourited since.
 - **Filter & Sort** lets you search, choose dates, sort and change the number of columns. See [Searching](#searching) below.
 - Press **B** to blur everything instantly.
 - The palette button changes the theme.
@@ -118,6 +118,7 @@ The script scans your screenshot folder, reads the date and time from each file 
 This tool works completely offline. No accounts, no tracking, and nothing is ever uploaded or loaded from the internet (fonts included).
 
 - Your screenshots are never moved, edited, or deleted.
+- Besides your screenshot folders, the script only reads files named `ffxiv_favourites_*.json`, in its own folder and your Downloads folder.
 - It's just one plain-text file with no installer or background processes, so you can open it and read every line yourself.
 - Live mode (`--serve`) stays strictly on your computer and isn't visible to other devices on your Wi-Fi.
 - Press **B** to instantly blur the screen; your Mac or Windows username is also hidden automatically.
