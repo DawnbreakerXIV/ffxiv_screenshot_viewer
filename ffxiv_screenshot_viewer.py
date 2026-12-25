@@ -1277,8 +1277,8 @@ html[data-theme='classic'] .atlas-head::before{display:none}
 html[data-theme='classic'] .brand-title{text-shadow:none}
 html[data-theme='classic'] .ss-sep .sep-dia{box-shadow:none}
 html[data-theme='classic'] .ss-sep .sep-lbl{text-shadow:1px 1px 0 #000}
-html[data-theme='classic'] .ss-sep .sep-line{background:#5a5fd8;height:2px}
-html[data-theme='classic'] .ss-sep.year .sep-line{background:#8c96f4}
+html[data-theme='classic'] .ss-sep .sep-line{border-image:none;border-top:2px solid #5a5fd8}
+html[data-theme='classic'] .ss-sep.year .sep-line{border-top-color:#8c96f4}
 html[data-theme='classic'] .mtitle,html[data-theme='classic'] .brand-eyebrow,html[data-theme='classic'] .source-lbl,
 html[data-theme='classic'] .m-counter,html[data-theme='classic'] .dp-title{text-shadow:1px 1px 0 #000}
 """
@@ -4283,6 +4283,10 @@ html:not(.ff) .seg[data-mode='backup']>button.act .src-cnt{background:rgba(var(-
   background:var(--inset);border:1px solid var(--inset-bdr);color:var(--txt);font-size:12.5px;letter-spacing:0;transition:border-color .25s var(--ease);
 }
 .fpop label.tgl-row:hover{border-color:var(--bdr-hi)}
+.fpop .fsec{display:block}
+.fsec-t{margin-bottom:6px;font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--mut)}
+.fsec-t small{display:block;margin-top:2px;font-size:11px;font-weight:400;letter-spacing:0;text-transform:none}
+.fsec-row{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .tgl-row small{display:block;margin-top:2px;font-size:11px;font-weight:400;color:var(--mut)}
 .switch{position:relative;width:40px;height:20px;flex:0 0 auto}
 .fpop .switch input{position:absolute;inset:0;width:100%;height:100%;margin:0;padding:0;border:none;background:transparent;opacity:0;cursor:pointer;z-index:2}
@@ -4481,8 +4485,11 @@ html:not(.ff) .seg>button{padding:0 28px}   /* Dawn's tabs are plain rectangles:
 .ss-sep.year .sep-dia{width:9px;height:9px;background:var(--page-ac);box-shadow:0 0 14px rgba(var(--page-ac-rgb),.75)}
 .sep-lbl{font-family:var(--font-display);font-weight:600;white-space:nowrap;font-size:11.5px;letter-spacing:.22em;text-transform:uppercase;color:var(--page-soft)}
 .ss-sep.year .sep-lbl{font-size:23px;letter-spacing:.2em;color:var(--page-ac2);text-shadow:0 0 22px rgba(var(--page-ac-rgb),.28)}
-.sep-line{flex:1;height:1px;background:linear-gradient(90deg,rgba(var(--page-ac-rgb),.4),rgba(var(--page-ac-rgb),.08) 60%,transparent)}
-.ss-sep.year .sep-line{background:linear-gradient(90deg,rgba(var(--page-ac-rgb),.6),rgba(var(--page-ac-rgb),.12) 65%,transparent)}
+/* the line is a border, so it is always exactly one device pixel thick, whatever the zoom or row it lands on */
+.sep-line{position:relative;flex:1;height:0;border-top:1px solid;border-image:linear-gradient(90deg,rgba(var(--page-ac-rgb),.4),rgba(var(--page-ac-rgb),.08) 60%,transparent) 1}
+.ss-sep.year .sep-line{border-image:linear-gradient(90deg,rgba(var(--page-ac-rgb),.6),rgba(var(--page-ac-rgb),.12) 65%,transparent) 1}
+.sep-keep{text-transform:none}                /* patch numbers such as 2.0b keep their lower-case letter */
+.sep-logo{flex:0 0 auto;display:block;width:96px;height:38px;object-fit:contain;filter:drop-shadow(0 0 3px rgba(255,255,255,.65))}
 .sep-cnt{font-size:11px;font-variant-numeric:tabular-nums;color:var(--page-mut);letter-spacing:.04em}
 
 .empty-box{
@@ -4873,7 +4880,7 @@ function toast(msg,bad,ms){
 /* ---------- prefs ---------- */
 function clampCols(value){const num=parseInt(value,10);return Number.isNaN(num)?3:clamp(num,1,10);}
 function savePrefs(){
-  setStored(PREFS_KEY,JSON.stringify({sort:$('fsort').value,cols:clampCols($('fsize').value),imgSecs:immersionSeconds,imInspect:immersionInspect,source:curSource,seps:$('fsep').checked,lite:LITE}));
+  setStored(PREFS_KEY,JSON.stringify({sort:$('fsort').value,cols:clampCols($('fsize').value),imgSecs:immersionSeconds,imInspect:immersionInspect,source:curSource,groups:{month:$('gmonth').checked,patch:$('gpatch').checked},lite:LITE}));
 }
 
 /* ---------- animated numbers ---------- */
@@ -5154,7 +5161,7 @@ function autoLoadFavourites(){
 }
 
 /* ---------- grid ---------- */
-let domIdx=[],visIdx=[],visSet=new Set(),seps=[],lastSepSig='',flipAnims=[],rndOrder=null;
+let domIdx=[],visIdx=[],visSet=new Set(),seps=[],shownSeps=new Set(),flipAnims=[],rndOrder=null;
 const sortCache={};
 
 /* the date shown in a card footer: "20 Dec 2026" + " · 12:00" (the time is hidden first when cards get narrow) */
@@ -5686,33 +5693,69 @@ function playIntroAnimation(){
   }
 }
 
-/* ---------- month / year separators ---------- */
-function makeSeparator(kind,label,count,still){
+/* ---------- group headings: month / year, patch, or both ----------
+   Sorted by date, the grid gets a small heading per month under a bigger one per year. The patch option adds the
+   patch (7.58 - Trail to the Heavens) under its expansion, which shows the expansion logo. */
+function makeSeparator(kind,label,count,still,logoSrc,lead){
   const sep=document.createElement('div');
   sep.className='ss-sep '+kind+(still?' still':'');
-  sep.innerHTML='<span class="sep-dia"></span><span class="sep-lbl">'+esc(label)+'</span><span class="sep-line"></span><span class="sep-cnt">'+count.toLocaleString()+'</span>';
+  sep.innerHTML='<span class="sep-dia"></span>'+(logoSrc?'<img class="sep-logo" alt="" src="'+logoSrc+'">':'')
+    +'<span class="sep-lbl">'+(lead?'<span class="sep-keep">'+esc(lead)+'</span>':'')+esc(label)+'</span><span class="sep-line"></span><span class="sep-cnt">'+count.toLocaleString()+'</span>';
   return sep;
 }
-function buildSeparators(visible){
-  if(!$('fsep').checked||$('fsort').value==='rnd'||!visible.length){lastSepSig='';return;}
-  const groups=[];
+/* what a screenshot is grouped under: {key, top (year or expansion), label (month or patch)} */
+function groupOf(shot,byPatch){
+  if(byPatch)return shot.pt?{key:String(shot.pt[0]),top:shot.pt[1],lead:String(shot.pt[0]),label:' \u00b7 '+shot.pt[2]}:{key:'none',top:'',label:'No patch label'};
+  return shot.d?{key:shot.d.slice(0,7),top:shot.d.slice(0,4),label:MONTHS[+shot.d.slice(5,7)-1]}:{key:'none',top:'',label:'Undated'};
+}
+/* consecutive screenshots that share a group, with their count, plus the total for each year or expansion */
+function runsOf(visible,byPatch){
+  const groups=[],topTotals={};
   for(let pos=0;pos<visible.length;pos++){
-    const i=visible[pos],shot=SHOTS[i],key=shot.d?shot.d.slice(0,7):'none';
+    const i=visible[pos],found=groupOf(SHOTS[i],byPatch);
     let group=groups[groups.length-1];
-    if(!group||group.key!==key){group={key:key,y:shot.d?shot.d.slice(0,4):'',mo:shot.d?+shot.d.slice(5,7):0,first:i,count:0};groups.push(group);}
+    if(!group||group.key!==found.key){group={key:found.key,top:found.top,lead:found.lead,label:found.label,first:i,count:0};groups.push(group);}
     group.count++;
   }
-  const yearTotals={};
-  groups.forEach(group=>{if(group.y)yearTotals[group.y]=(yearTotals[group.y]||0)+group.count;});
-  const sig=groups.map(group=>group.key+':'+group.count).join('|');
-  const still=sig===lastSepSig;
-  lastSepSig=sig;
-  const grid=$('grid');let prevY=null;
-  groups.forEach(group=>{
-    const card=CARDS[group.first];
-    if(group.y&&group.y!==prevY){const yearSep=makeSeparator('year',group.y,yearTotals[group.y],still);grid.insertBefore(yearSep,card);seps.push(yearSep);prevY=group.y;}
-    const monthSep=makeSeparator('month',group.mo?MONTHS[group.mo-1]:'Undated',group.count,still);
-    grid.insertBefore(monthSep,card);seps.push(monthSep);
+  groups.forEach(group=>{if(group.top)topTotals[group.top]=(topTotals[group.top]||0)+group.count;});
+  return {groups:groups,topTotals:topTotals};
+}
+/* Month & year headings, patch headings, or both. Where several start at the same screenshot they go in this order:
+   year, month, expansion, patch. */
+function buildSeparators(visible){
+  const dims=[];                                       // false = month and year, true = patch
+  if($('gmonth').checked)dims.push(false);
+  if($('gpatch').checked&&HAS_PATCHES)dims.push(true);
+  if(!dims.length||$('fsort').value==='rnd'||!visible.length){shownSeps=new Set();return;}
+  const runs=dims.map(byPatch=>runsOf(visible,byPatch));
+  const nowShown=new Set();                            // headings already on screen don't fade in again
+  const isStill=id=>{nowShown.add(id);return shownSeps.has(id);};
+  const placed=new Map();                              // card index -> the headings that go in front of it
+  const place=(index,order,sep)=>{if(!placed.has(index))placed.set(index,[]);placed.get(index).push({order:order,sep:sep});};
+  dims.forEach((byPatch,n)=>{
+    let prevTop=null;
+    runs[n].groups.forEach(group=>{
+      if(group.top&&group.top!==prevTop){
+        place(group.first,byPatch?2:0,makeSeparator('year',group.top,runs[n].topTotals[group.top],isStill('y'+n+group.top),byPatch?XLOGOS[group.top]:''));
+        prevTop=group.top;
+      }
+      place(group.first,byPatch?3:1,makeSeparator('month',group.label,group.count,isStill('m'+n+group.key),'',group.lead));
+    });
+  });
+  shownSeps=nowShown;
+  const grid=$('grid');
+  placed.forEach((list,index)=>list.sort((a,b)=>a.order-b.order).forEach(item=>{grid.insertBefore(item.sep,CARDS[index]);seps.push(item.sep);}));
+  snapSeps();
+}
+/* Card rows are rarely a whole number of pixels tall, so a heading's 1px line can land between two screen pixels and look
+   thicker or fainter than the same line somewhere else. This nudges each line onto a whole screen pixel. */
+function snapSeps(){
+  const ratio=window.devicePixelRatio||1,lines=seps.map(sep=>sep.querySelector('.sep-line'));
+  lines.forEach(line=>{line.style.top='';});
+  const tops=lines.map(line=>line.getBoundingClientRect().top+window.pageYOffset);
+  lines.forEach((line,n)=>{
+    const device=tops[n]*ratio,nudge=(Math.round(device)-device)/ratio;
+    if(Math.abs(nudge)>0.001)line.style.top=nudge+'px';
   });
 }
 
@@ -5943,7 +5986,8 @@ function clearFilters(){
   $('fq').value='';
   setDatePickerValue('from','');setDatePickerValue('to','');
   $('fsort').value='new';
-  $('fsep').checked=true;
+  $('gmonth').checked=true;
+  $('gpatch').checked=false;
   applyCols(3,true);
   savePrefs();
   setTab('all');
@@ -5957,7 +6001,8 @@ function shuffleNow(){
 $('fq').addEventListener('input',()=>{clearTimeout(window._qT);window._qT=setTimeout(applyFilters,120);});
 ['ffrom','fto'].forEach(id=>$(id).addEventListener('change',applyFilters));
 $('fsort').addEventListener('change',()=>{if($('fsort').value==='rnd')rndOrder=null;savePrefs();applyFilters();});
-$('fsep').addEventListener('change',()=>{savePrefs();applyFilters();});
+['gmonth','gpatch'].forEach(id=>$(id).addEventListener('change',()=>{savePrefs();applyFilters();}));
+if(!HAS_PATCHES)$('gpatch-row').classList.add('hid');          // no patch labels, nothing to group by
 $('flite').addEventListener('change',()=>{setLite($('flite').checked);savePrefs();toast($('flite').checked?'Lite mode on - animations and blur are off.':'Lite mode off.');});
 let colRaf=0;
 $('fsize').addEventListener('input',()=>{
@@ -6693,7 +6738,12 @@ document.addEventListener('keydown',e=>{
     if([4,5,8,12,20,30,45,60].includes(prefs.imgSecs))immersionSeconds=prefs.imgSecs;
     if(typeof prefs.imInspect==='boolean')immersionInspect=prefs.imInspect;
     if(prefs.source==='local'||prefs.source==='backup')curSource=prefs.source;
-    if(typeof prefs.seps==='boolean')$('fsep').checked=prefs.seps;
+    if(prefs.groups&&typeof prefs.groups==='object'){
+      $('gmonth').checked=!!prefs.groups.month;$('gpatch').checked=!!prefs.groups.patch;
+    }else if(typeof prefs.seps==='boolean'||prefs.group){        // saved by 1.1 or by an earlier 1.2 build
+      const on=prefs.seps!==false;
+      $('gmonth').checked=on&&prefs.group!=='patch';$('gpatch').checked=on&&prefs.group==='patch';
+    }
     if(typeof prefs.lite==='boolean')liteSaved=prefs.lite;
   }catch(e){}
   /* first visit on a weak machine (<=2 CPU threads or <=2 GB RAM): start in Lite mode automatically */
@@ -6807,7 +6857,13 @@ __CSS__</style></head>
         __DP_FROM__ __DP_TO__
         <label>Sort by timestamp <select id='fsort'><option value='new' selected>Newest first</option><option value='old'>Oldest first</option><option value='rnd'>Random</option></select></label>
         <label>Grid columns (1&ndash;10)<div class='slider-row'><input id='fsize' type='range' min='1' max='10' step='1' value='3'><span id='fsize-val' class='slider-val'>3 cols</span></div></label>
-        <label class='full tgl-row'><span>Month &amp; year separators<small>Shown when sorted by date</small></span><span class='switch'><input id='fsep' type='checkbox' checked><i></i></span></label>
+        <div class='full fsec'>
+          <div class='fsec-t'>Group headings<small>Shown when sorted by date. Switch on both to see both.</small></div>
+          <div class='fsec-row'>
+            <label class='tgl-row'><span>Month &amp; year</span><span class='switch'><input id='gmonth' type='checkbox' checked><i></i></span></label>
+            <label class='tgl-row' id='gpatch-row'><span>Patch<small>With the expansion logo</small></span><span class='switch'><input id='gpatch' type='checkbox'><i></i></span></label>
+          </div>
+        </div>
         <label class='full tgl-row'><span>Lite mode<small>For older computers: turns off animations and blur</small></span><span class='switch'><input id='flite' type='checkbox'><i></i></span></label>
       </div>
       <div class='fpop-foot'>
