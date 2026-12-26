@@ -5259,7 +5259,13 @@ function reorderGrid(order){
 const MONTHS_L=MONTHS.map(text=>text.toLowerCase()),WEEKDAYS_L=WEEKDAYS.map(text=>text.toLowerCase());
 /* common abbreviations of the expansion names */
 const EXP_ALIAS=new Map([['arr','A Realm Reborn'],['hw','Heavensward'],['sb','Stormblood'],['stb','Stormblood'],['shb','Shadowbringers'],['ew','Endwalker'],['dt','Dawntrail'],['ec','Evercold']]);
+const WORD_TYPES=new Map();       // a word's type never changes, so it is worked out once
 function wordType(word){
+  let kind=WORD_TYPES.get(word);
+  if(kind===undefined){kind=classifyWord(word);WORD_TYPES.set(word,kind);}
+  return kind;
+}
+function classifyWord(word){
   if(word.indexOf('pr:')===0)return 'prange';                // a patch range, made by collapseRanges()
   if(word.indexOf('yr:')===0)return 'yrange';                // a year range, made by collapseRanges()
   if(/^\d+\.x?$/.test(word))return 'exp';                    // 6.x  (or "6.")
@@ -5432,19 +5438,30 @@ function dayTable(){
   }
   _days=days;return days;
 }
-const isRowWord=word=>{const kind=wordType(word);return kind==='exp'||kind==='prange'||kind==='alias'||kind==='prefix'||kind==='patch'||(kind==='text'&&word.length>=3&&PATCHES.some(patch=>fold(patch[1]).indexOf(word)>=0||fold(patch[2]).indexOf(word)>=0));};
+const ROW_WORDS=new Map();
+const isRowWord=word=>{
+  let answer=ROW_WORDS.get(word);
+  if(answer===undefined){
+    const kind=wordType(word);
+    answer=kind==='exp'||kind==='prange'||kind==='alias'||kind==='prefix'||kind==='patch'||(kind==='text'&&word.length>=3&&PATCHES.some(patch=>fold(patch[1]).indexOf(word)>=0||fold(patch[2]).indexOf(word)>=0));
+    ROW_WORDS.set(word,answer);
+  }
+  return answer;
+};
+/* a patch row's number and names, lower-cased once instead of on every check */
+function rowInfo(row){const patch=row.p;return patch.info||(patch.info={no:String(patch[0]).toLowerCase(),exp:fold(patch[1]),name:fold(patch[2])});}
 const isDateWord=word=>/^(year|yrange|month|weekday|day)$/.test(wordType(word));
 function slotWord(word,day,row,only){      // true / false for what we can judge, true for what we can't
   const kind=wordType(word);
   if(isRowWord(word)&&only!=='date'){
     if(!row)return false;
-    const patchNo=String(row.p[0]).toLowerCase();
+    const names=rowInfo(row),patchNo=names.no;
     if(kind==='prange'){const bounds=rangeBounds(word),pos=PATCH_POS.get(patchNo);return pos>=bounds[0]&&pos<=bounds[1];}
     if(kind==='exp')return patchNo.split('.')[0]===word.split('.')[0];
     if(kind==='prefix')return patchNo.indexOf(word.slice(0,-1))===0;
     if(kind==='patch')return patchNo===word;
-    if(kind==='alias')return fold(row.p[1])===fold(EXP_ALIAS.get(word));
-    return fold(row.p[1]).indexOf(word)>=0||fold(row.p[2]).indexOf(word)>=0;
+    if(kind==='alias')return names.exp===fold(EXP_ALIAS.get(word));
+    return names.exp.indexOf(word)>=0||names.name.indexOf(word)>=0;
   }
   if(isDateWord(word)&&only!=='row'){
     if(kind==='yrange'){const bounds=rangeBounds(word);return +day.yr>=bounds[0]&&+day.yr<=bounds[1];}
@@ -5577,11 +5594,13 @@ function noteHtml(conflict){
   const fixes=conflict.fixes.length?'<span class="qfixes"><em>Fix:</em>'+conflict.fixes.map(fixButtonHtml).join('')+'</span>':'';
   return '<div class="qnote"><u class="qwarn">!</u><span>'+esc(conflict.msg)+fixes+'</span></div>';
 }
+let conflictsFor='',conflictsFound=[];       // the warnings only depend on what was typed, so they are kept until it changes
 function renderFilterChips(){
-  const matcher=compileQuery($('fq').value),strip=$('qstrip');
+  const typed=$('fq').value,matcher=compileQuery(typed),strip=$('qstrip');
   let chipsHtml='',notes='';
   if(matcher){
-    const conf=findConflicts(matcher.terms);
+    if(typed!==conflictsFor){conflictsFound=findConflicts(matcher.terms);conflictsFor=typed;}
+    const conf=conflictsFound;
     chipsHtml=filterChipsHtml(matcher,conf);
     notes=conf.map(noteHtml).join('');
   }
