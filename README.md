@@ -46,7 +46,7 @@ Use the download link above, then unzip the file (right-click, *Extract All* on 
 - **Windows:** double-click `ffxiv_screenshot_viewer.py`. A black window appears for a moment, then your gallery opens in your browser.
 - **macOS / Linux:** open *Terminal*, type `python3 ` (with a space after it), drag the file into the window, press Enter.
 
-The viewer also saves a page called `ffxiv_screenshots_v1.1.html` next to the script. Next time you can simply open that page. To pick up new screenshots, run the script again.
+The viewer also saves a page called `ffxiv_screenshots_v1.2.html` next to the script. Next time you can simply open that page. To pick up new screenshots, run the script again.
 
 ### 4. (Optional) If it can't find your screenshots
 
@@ -61,7 +61,7 @@ Tip: in File Explorer, click the folder's address bar and copy what is shown.
 - **Click** a screenshot to open it. Use the arrow keys (or **A** and **D**) to move through them, **Esc** to close.
 - **Click the ♥** to mark a favourite. Favourites are kept in your browser. On the Favourites tab, **Save favourites** writes them to a small file and **Load favourites** brings them back, for example in a new browser or after moving your screenshots. Each time you run the script it also looks for your newest saved file, next to the script or in your Downloads folder, and adds it for you. Turn that off with `AUTO_LOAD_FAVOURITES` at the top of the script. A small dot on the Favourites tab, and a note beside the Save button, tell you when you have changes that aren't saved to a file yet. On the heart of each screenshot, a tiny dot means it was favourited since your last save, and a tiny ring means it was un-favourited since.
 - **Filter & Sort** lets you search, choose dates, sort and change the number of columns. See [Searching](#searching) below.
-- In **Filter & Sort**, **Group by** switches the headings between month and year, and patch. Patch headings show the expansion logo and how many screenshots are in each patch.
+- In **Filter & Sort**, **Group headings** puts headings between your screenshots by month and year, by patch, or both. Patch headings show the expansion logo and how many screenshots are in each patch.
 - Press **B** to blur everything instantly.
 - The palette button changes the theme.
 
@@ -69,7 +69,7 @@ Tip: in File Explorer, click the folder's address bar and copy what is shown.
 
 ### Searching
 
-Type a patch, an expansion, a month, a year, a weekday or part of a file name. To use several at once, separate them with commas and all of them must match.
+Type a patch, an expansion, a month, a year, a weekday or part of a file name. To use several at once, separate them with commas and all of them must match. Click the **?** in the search box any time to see everything you can type.
 
 | Type | Finds |
 |---|---|
@@ -78,6 +78,7 @@ Type a patch, an expansion, a month, a year, a weekday or part of a file name. T
 | `7.5x` | every 7.5x patch |
 | `6.0 to 6.5`, `2019 to 2021`, `EW to DT` | everything from one patch, year or expansion to the other, both included |
 | `after 6.3`, `before 2020` | everything after or before that patch or year, not including it |
+| `since 6.3`, `until 2020` | the same, but including that patch or year |
 | `december`, `2024`, `sunday`, `20`, `10:30` | a month, year, weekday, day of the month or time |
 | `endwalker, december` | Endwalker screenshots taken in December |
 | `heavensward or stormblood, 2019` | either expansion, but only from 2019 |
