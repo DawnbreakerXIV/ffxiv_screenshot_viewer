@@ -52,7 +52,7 @@ Patch labels
 
 Version history   (bump __version__ below and add a line here for every change)
 -------------------------------------------------------------------------------
-  1.0    2026-12-19  First public release. Standalone offline viewer for one or two
+  1.0    19 Dec 2026 First public release. Standalone offline viewer for one or two
                      screenshot folders; FFXIV-style UI with Eorzea clock; favourites,
                      search, date filter, lightbox, slideshow and immersion wall;
                      auto-detects folders (Windows, macOS, Linux); sub-folders scanned;
@@ -61,7 +61,7 @@ Version history   (bump __version__ below and add a line here for every change)
                      Pink); Lite mode and optional preview images for older computers;
                      privacy blur and masked paths; "Download .py File" / --serve folder
                      changing.
-  1.1    2026-12-23  Patch labels: every screenshot now shows the game patch it was taken in
+  1.1    23 Dec 2026 Patch labels: every screenshot now shows the game patch it was taken in
                      (patch number, patch name and expansion), worked out from its date and
                      time against a built-in patch timeline (A Realm Reborn to Evercold).
                      Shown on each card and in the full-size viewer, and searchable.
@@ -79,6 +79,17 @@ Version history   (bump __version__ below and add a line here for every change)
                      filters show as chips with match counts, filters that can never be true
                      together are flagged with a one-click fix. Grid cards slim their footer
                      down as you add columns, so nothing is cut off.
+  1.2    29 Dec 2026 Search accepts ranges: "6.0 to 6.5", "2019 to 2021", "EW to DT",
+                     "after 6.3", "before 2020", and "since 6.3", "until 2020" (which count the
+                     patch or year itself). "Save favourites" and "Load favourites"
+                     (Favourites tab) back your favourites up to a file; loading matches by
+                     file name, so they survive moving your screenshots. "Group headings" in
+                     Filter & Sort can show month and year, patch (with the expansion
+                     logo), or both. Lighter on big folders: cards are only drawn as they
+                     scroll into view (far fewer page elements), and search warnings are
+                     worked out once per search instead of on every change. Each run also
+                     picks up your newest saved favourites file (AUTO_LOAD_FAVOURITES), and a dot
+                     on the Favourites tab shows when changes are not saved to a file yet.
 
 Choosing folders
 ----------------
@@ -114,8 +125,8 @@ from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-__version__ = "1.1"
-RELEASE_DATE = "2026-12-23"
+__version__ = "1.2"
+RELEASE_DATE = "29 December 2026"
 
 # ==============================================================================
 # SETTINGS  (all optional - leave a value empty "" to auto-detect it)
