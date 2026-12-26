@@ -1951,7 +1951,7 @@ def build_viewer_html(
         "LABEL_LOCAL": html.escape(LABEL_LOCAL),
         "LABEL_BACKUP": html.escape(LABEL_BACKUP),
         "BACKUP_FOLDER": html.escape(mask_path(str(backup_folder))) if backup_folder else "Not set / not connected",
-        "GEN": html.escape(datetime.now().strftime("%b %d, %Y \u00b7 %H:%M")),
+        "GEN": html.escape(datetime.now().strftime("%d %b %Y \u00b7 %H:%M")),
         "DP_FROM": _dp("from", "From date"),
         "DP_TO": _dp("to", "To date", " right"),
         "SCRIPT_CMD": html.escape(cmd_shown),
