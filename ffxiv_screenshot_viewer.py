@@ -4388,6 +4388,7 @@ html:not(.ff) .seg[data-mode='backup']>button.act .src-cnt{background:rgba(var(-
   background:var(--card-bg);border:1px solid var(--card-bdr);box-shadow:inset 0 0 0 1px rgba(0,0,0,.55),0 6px 18px rgba(0,0,0,.42);
   transition:border-color .3s var(--ease),transform .3s var(--ease),box-shadow .3s var(--ease);
 }
+.ss-card:empty{min-height:var(--ch,300px)}    /* a card not filled in yet takes the same room it will need */
 .ss-card:hover{transform:translateY(-3px);border-color:var(--page-ac);box-shadow:inset 0 0 0 1px rgba(0,0,0,.55),0 14px 34px rgba(0,0,0,.55),0 0 18px rgba(var(--page-ac-rgb),.2)}
 .ss-card::before,.ss-card::after{content:"";position:absolute;width:15px;height:15px;z-index:3;pointer-events:none;opacity:0;transition:opacity .3s var(--ease),transform .3s var(--ease)}
 .ss-card::before{top:6px;left:6px;border-top:2px solid var(--page-ac2);border-left:2px solid var(--page-ac2);transform:translate(4px,4px)}
@@ -5175,14 +5176,24 @@ function cardFootHtml(shot){
   const fav='<button type="button" class="fav-btn" aria-pressed="false" aria-label="Toggle favourite" title="Favourite"><i class="fav-mark"></i></button>';
   return '<div class="ss-foot" title="'+esc(shot.h)+'">'+cardDateHtml(shot)+patch+fav+'</div>';
 }
-function cardHtml(shot,i){
-  return '<article class="ss-card" data-i="'+i+'" data-k="'+shot.k+'">'
-    +'<div class="ss-med" role="button" tabindex="0" aria-label="Open '+esc(maskName(shot.n))+'"><img loading="lazy" decoding="async" alt="" src="'+cardSrc(shot)+'"></div>'
-    +cardFootHtml(shot)+'</article>';
+function cardInnerHtml(shot){
+  return '<div class="ss-med" role="button" tabindex="0" aria-label="Open '+esc(maskName(shot.n))+'"><img loading="lazy" decoding="async" alt="" src="'+cardSrc(shot)+'"></div>'
+    +cardFootHtml(shot);
+}
+/* Cards start out empty and are filled in as they come near the screen (see fillNearViewport), so a folder
+   of thousands of screenshots doesn't mean tens of thousands of page elements up front. */
+function fillCard(card){
+  if(card.firstChild)return;
+  const shot=SHOTS[+card.dataset.i];
+  card.innerHTML=cardInnerHtml(shot);
+  if(FAV.has(shot.k)||savedFavs.has(shot.k))paintFav(card,FAV.has(shot.k));
+}
+function fillNearViewport(){
+  cardsNearViewport(visIdx,window.innerHeight,800).forEach(pair=>fillCard(pair[0]));
 }
 function buildGrid(){
   const out=new Array(SHOTS.length);
-  for(let i=0;i<SHOTS.length;i++)out[i]=cardHtml(SHOTS[i],i);
+  for(let i=0;i<SHOTS.length;i++)out[i]='<article class="ss-card" data-i="'+i+'" data-k="'+SHOTS[i].k+'"></article>';
   const grid=$('grid');
   grid.innerHTML=out.join('');
   CARDS=Array.from(grid.children);
@@ -5190,7 +5201,6 @@ function buildGrid(){
   domIdx=SHOTS.map((_,i)=>i);
   visIdx=domIdx.slice();
   visSet=new Set(visIdx);
-  new Set([...FAV,...savedFavs]).forEach(key=>{const card=KEYMAP.get(key);if(card)paintFav(card,FAV.has(key));});
 }
 
 $('grid').addEventListener('load',e=>{if(e.target.tagName==='IMG')e.target.classList.add('ld');},true);
@@ -5647,15 +5657,17 @@ function updateFilterBadge(){
 }
 
 /* ---------- FLIP animation (only ever touches cards near the viewport) ---------- */
-function cardsNearViewport(list){
-  const viewHeight=window.innerHeight,band=viewHeight*.6;
+function cardsNearViewport(list,band,limit){
+  const viewHeight=window.innerHeight;
+  if(band===undefined)band=viewHeight*.6;
+  if(limit===undefined)limit=180;
   let low=0,high=list.length;
   while(low<high){
     const mid=(low+high)>>1;
     if(CARDS[list[mid]].getBoundingClientRect().bottom>-band)high=mid;else low=mid+1;
   }
   const out=[];
-  for(let pos=low;pos<list.length&&out.length<180;pos++){
+  for(let pos=low;pos<list.length&&out.length<limit;pos++){
     const card=CARDS[list[pos]],rect=card.getBoundingClientRect();
     if(rect.top>viewHeight+band)break;
     out.push([card,rect]);
@@ -5844,6 +5856,7 @@ function applyFilters(){
   renderFilterChips();
   if(animate)flipPlay(before,visible,newSet);else if(firstApply)playIntroAnimation();
   firstApply=false;
+  fillNearViewport();
   setTimeout(updateScrollbar,40);
 }
 
@@ -5861,6 +5874,7 @@ let cardFoot=null;
 function syncCardSize(){
   if(!visIdx.length)return;
   const grid=$('grid'),card=CARDS[visIdx[0]];
+  fillCard(card);                            // measure a real card, not an empty one
   if(setFootDensity(grid))cardFoot=null;     // a different footer layout has a different height: measure again
   if(cardFoot===null){
     card.style.contentVisibility='visible';           // measure the REAL card, not its skipped placeholder
@@ -5873,6 +5887,8 @@ function syncCardSize(){
   const cols=clampCols($('fsize').value),gap=parseFloat(getComputedStyle(grid).columnGap)||14;
   const cardW=(grid.clientWidth-(cols-1)*gap)/cols;
   grid.style.setProperty('--ch',Math.round(cardW*0.625+cardFoot-2)+'px');
+  snapSeps();
+  fillNearViewport();
 }
 
 function applyCols(value,instant){
@@ -5881,7 +5897,7 @@ function applyCols(value,instant){
     $('fsize').value=String(cols);
     $('fsize-val').textContent=cols+(cols===1?' col':' cols');
     $('grid').style.setProperty('--cols',String(cols));
-    syncCardSize();
+    if(!firstApply)syncCardSize();       // while the page is starting up this is done once, after the first filter pass
   };
   if(instant||firstApply||REDUCE){apply();return;}
   const before=flipSnapshot();
@@ -5971,6 +5987,7 @@ window.addEventListener('scroll',()=>{
     scrollFrame=0;
     showScroll();
     $('btt').classList.toggle('hid',window.scrollY<380);
+    fillNearViewport();
     updateScrollbar();
   });
 },{passive:true});
