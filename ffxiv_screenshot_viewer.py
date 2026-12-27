@@ -4276,6 +4276,16 @@ html:not(.ff) .seg[data-mode='backup']>button.act .src-cnt{background:rgba(var(-
   background:var(--inset);color:var(--txt);border:1px solid var(--inset-bdr);box-shadow:var(--inset-sh);
   transition:border-color .25s var(--ease),box-shadow .25s var(--ease);
 }
+.drop{position:relative}
+.drop-btn{position:relative;width:100%;padding:8px 26px 8px 10px;border-radius:3px;font-size:12.5px;text-align:left;cursor:pointer;background:var(--inset);color:var(--txt);border:1px solid var(--inset-bdr);box-shadow:var(--inset-sh);transition:border-color .25s var(--ease),box-shadow .25s var(--ease)}
+.drop-btn::after{content:"";position:absolute;right:11px;top:50%;width:5px;height:5px;margin-top:-4px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg);transition:transform .25s var(--ease)}
+.drop.open .drop-btn::after{transform:translateY(3px) rotate(-135deg)}
+.drop-btn:focus-visible,.drop.open .drop-btn{outline:none;border-color:var(--gold);box-shadow:var(--inset-sh),0 0 0 2px rgba(var(--ac),.16)}
+.drop-list{position:absolute;left:0;right:0;top:calc(100% + 4px);z-index:6;margin:0;padding:4px;list-style:none;border-radius:3px;background:var(--win-solid);border:1px solid var(--inset-bdr);box-shadow:0 10px 24px rgba(0,0,0,.4);transform-origin:top;transition:opacity .22s var(--ease),transform .22s var(--ease),visibility 0s}
+.drop-list.hid{display:block!important;opacity:0;visibility:hidden;pointer-events:none;transform:translateY(-8px);transition:opacity .22s var(--ease),transform .22s var(--ease),visibility 0s .22s}
+.drop-list li{padding:7px 10px;border-radius:2px;font-size:12.5px;color:var(--txt);cursor:pointer;transition:background .15s var(--ease)}
+.drop-list li:hover{background:rgba(var(--ac),.16)}
+.drop-list li.sel{color:var(--gold);font-weight:700}
 .fpop input:focus,.fpop select:focus{outline:none;border-color:var(--gold);box-shadow:var(--inset-sh),0 0 0 2px rgba(var(--ac),.16)}
 .slider-row{display:flex;align-items:center;gap:10px;padding:7px 10px;border-radius:3px;background:var(--inset);border:1px solid var(--inset-bdr)}
 .slider-row input[type='range']{flex:1;padding:0;border:none;background:transparent;accent-color:var(--gold);cursor:pointer}
@@ -5851,6 +5861,7 @@ function setStatusText(id,html){
 
 /* the one place that re-runs everything after a search, sort, tab, date or favourite change */
 function applyFilters(){
+  sortDrop.sync();
   const animate=!firstApply&&!REDUCE;
   const before=animate?flipSnapshot():null;
   seps.forEach(sep=>sep.remove());seps=[];
@@ -6024,6 +6035,7 @@ function toggleFilterPop(e){
 }
 function closeFilterPop(){
   closeDatePickers();
+  sortDrop.close();
   if(!$('fpop').classList.contains('hid')){
     $('fpop').classList.add('hid');
     $('ifilter').classList.remove('act');
@@ -6047,6 +6059,29 @@ function shuffleNow(){
 }
 $('fq').addEventListener('input',()=>{clearTimeout(window._qT);window._qT=setTimeout(applyFilters,120);});
 ['ffrom','fto'].forEach(id=>$(id).addEventListener('change',applyFilters));
+/* The sort list is drawn by the page so it can open with the same fade as the other popups; the real <select> stays
+   hidden underneath and still holds the value. */
+function makeDropdown(select){
+  const box=document.createElement('div'),btn=document.createElement('button'),list=document.createElement('ul');
+  box.className='drop';btn.type='button';btn.className='drop-btn';list.className='drop-list hid';list.setAttribute('role','listbox');
+  btn.setAttribute('aria-haspopup','listbox');
+  [...select.options].forEach(opt=>{const item=document.createElement('li');item.setAttribute('role','option');item.dataset.v=opt.value;item.textContent=opt.textContent;list.appendChild(item);});
+  box.append(btn,list);select.classList.add('hid');select.after(box);
+  const sync=()=>{btn.textContent=select.options[select.selectedIndex].textContent;[...list.children].forEach(item=>item.classList.toggle('sel',item.dataset.v===select.value));};
+  const setOpen=open=>{list.classList.toggle('hid',!open);box.classList.toggle('open',open);btn.setAttribute('aria-expanded',open?'true':'false');};
+  const choose=value=>{if(select.value!==value){select.value=value;sync();select.dispatchEvent(new Event('change'));}};
+  btn.addEventListener('click',e=>{e.preventDefault();setOpen(list.classList.contains('hid'));});
+  list.addEventListener('click',e=>{const item=e.target.closest('li');if(item){choose(item.dataset.v);setOpen(false);btn.focus();}});
+  box.addEventListener('keydown',e=>{
+    const at=select.selectedIndex,last=select.options.length-1;
+    if(e.key==='Escape'&&!list.classList.contains('hid')){e.stopPropagation();setOpen(false);}
+    else if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();choose(select.options[Math.max(0,Math.min(last,at+(e.key==='ArrowDown'?1:-1)))].value);}
+  });
+  document.addEventListener('pointerdown',e=>{if(!box.contains(e.target))setOpen(false);});
+  sync();
+  return {sync:sync,close:()=>setOpen(false)};
+}
+const sortDrop=makeDropdown($('fsort'));
 $('fsort').addEventListener('change',()=>{if($('fsort').value==='rnd')rndOrder=null;savePrefs();applyFilters();});
 ['gmonth','gpatch'].forEach(id=>$(id).addEventListener('change',()=>{savePrefs();applyFilters();}));
 if(!HAS_PATCHES)$('gpatch-row').classList.add('hid');          // no patch labels, nothing to group by
