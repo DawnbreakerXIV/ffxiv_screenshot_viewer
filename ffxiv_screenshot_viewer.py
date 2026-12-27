@@ -4758,6 +4758,8 @@ html.ff .cbtn.icon-only.act svg,html.ff .cbtn.icon-only:focus-visible svg{
 @keyframes tfReveal{from{--fxr:0px}to{--fxr:var(--fx-R)}}
 ::view-transition,::view-transition-group(*),::view-transition-image-pair(*),::view-transition-old(*),::view-transition-new(*){pointer-events:none}
 ::view-transition-group(root){animation:none}
+/* both pictures sit pixel for pixel at the top left; left alone the browser may scale one of them by a hair, which shows as everything moving 1px */
+::view-transition-old(root),::view-transition-new(root){inset:0 auto auto 0;width:100%;height:100%;object-fit:none;object-position:top left}
 ::view-transition-old(root){mix-blend-mode:normal;animation:none}
 ::view-transition-new(root){mix-blend-mode:normal;animation:tfNew .75s cubic-bezier(.45,0,.55,1) both}
 ::view-transition-old(tfx){display:none}
