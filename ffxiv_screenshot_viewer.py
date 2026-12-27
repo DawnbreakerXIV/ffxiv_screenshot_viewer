@@ -1339,6 +1339,12 @@ _DAWN = {
 # Dawn: same boxes as every other theme, but plain rectangles in its own gold, and no gem.
 _DAWN_LOOK = {**_DAWN, "tab_clip": _RECT, "tab_clip_in": _RECT_IN, "gem_on": "none", "gem_off": "none"}
 
+# Warning boxes and the "Filtering by" strip on the three light themes. The strip sits on the dark page, so it keeps the dark themes' look.
+_LIGHT_NOTES = {
+    "warn_bdr": "rgba(224,160,74,.5)", "warn_bg": "rgba(88,62,36,.86)", "warn_fix": "rgba(224,160,74,.18)", "warn_fix_h": "rgba(224,160,74,.34)", "warn_txt": "#f6ecd8", "warn_mut": "#dcc59a", "neg": "#a02c2a",
+    "strip_bg": "rgba(0,0,0,.28)", "strip_line": "var(--page-line)", "strip_txt": "var(--page-txt)", "strip_mut": "var(--page-mut)", "strip_gold": "var(--page-ac2)", "strip_neg": "#e08a88",
+}
+
 # Missing keys fall back to the game-style defaults above, so a theme only lists what is different.
 THEMES = {
     "dawn": _DAWN_LOOK,
@@ -1391,6 +1397,7 @@ THEMES = {
         "gold": "#a05a12", "gold_2": "#6e3a06", "gold_3": "#c88a42", "ac": "170,100,30", "on_ac": "#fff8ea",
         "ae": "47,111,168", "aether": "#2f6fa8",
         "fav": "#d0112b", "fav_rgb": "208,17,43", "err": "#b3203c", "ok": "#1e7a46",
+        **_LIGHT_NOTES,
         "win": "linear-gradient(180deg,#fae9cd 0%,#f3dab5 55%,#ecd0a6 100%)",
         "win_solid": "linear-gradient(180deg,#fae9cd 0%,#f3dab5 55%,#ecd0a6 100%)",
         "win_border": "2px solid #8a6b4b",
@@ -1504,6 +1511,7 @@ THEMES = {
         "gold": "#a65a1c", "gold_2": "#74360a", "gold_3": "#c88040", "ac": "170,98,36", "on_ac": "#ffffff",
         "ae": "47,111,168", "aether": "#2f6fa8",
         "fav": "#c4102c", "fav_rgb": "196,16,44", "err": "#b3203c", "ok": "#1e7a46",
+        **_LIGHT_NOTES,
         "win": "radial-gradient(ellipse 85% 90% at 50% 45%,#b1b4b7 0%,#c2c5c8 55%,#d6d9dc 100%)",
         "win_solid": "radial-gradient(ellipse 85% 90% at 50% 45%,#b1b4b7 0%,#c2c5c8 55%,#d6d9dc 100%)",
         "win_border": "2px solid #e2e4e6",
@@ -1559,6 +1567,7 @@ THEMES = {
         "btn_txt": "#ffffff", "btn_txt2": "#f2ffe6", "btn_ac": "#e0ffb4", "btn_hover_bdr": "#b8ec70",
         "btn_hover_txt": "#ffffff", "r_btn": "1px",
         "sact": "linear-gradient(180deg,#d8fa9e,#86d03c)", "sact_bdr": "#eaffc8", "sact_txt": "#0c2404",
+        "warn_mut": "#e4f6cf",
         "tab_on_fill": "linear-gradient(180deg,#134606,#1c580a)", "tab_on_edge": "#0a2a02",
         "tab_off_fill": "linear-gradient(180deg,#3e7f25,#4e9030)", "tab_off_edge": "#84c25c",
         "tab_txt": "#ffffff",
@@ -1617,6 +1626,7 @@ THEMES = {
         "gold": "#b02a8a", "gold_2": "#7e1a62", "gold_3": "#d060b0", "ac": "176,42,138", "on_ac": "#ffffff",
         "ae": "122,58,176", "aether": "#7a3ab0",
         "fav": "#b8062a", "fav_rgb": "184,6,42", "err": "#b3203c", "ok": "#1e7a46",
+        **_LIGHT_NOTES,
         "win": "radial-gradient(ellipse 85% 90% at 50% 45%,#e5aada 0%,#ebb8e2 55%,#f3c9ec 100%)",
         "win_solid": "radial-gradient(ellipse 85% 90% at 50% 45%,#e5aada 0%,#ebb8e2 55%,#f3c9ec 100%)",
         "win_border": "2px solid #f8d4f2",
@@ -4446,7 +4456,7 @@ html:not(.ff) .seg>button{padding:0 28px}   /* Dawn's tabs are plain rectangles:
 .qchip .ql{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:240px}
 .qchip i{font-style:normal;font-size:10.5px;color:var(--mut);font-variant-numeric:tabular-nums}
 .qchip.neg{border-style:dashed;border-color:#c0615f}
-.qchip.neg b{color:#e08a88}
+.qchip.neg b{color:var(--neg,#e08a88)}
 .qchip{flex-wrap:wrap;row-gap:2px}
 .qseg{white-space:nowrap}
 .qseg em{font-style:normal;font-size:9px;letter-spacing:.08em;text-transform:uppercase;color:var(--mut);margin-right:4px}
@@ -4454,16 +4464,27 @@ html:not(.ff) .seg>button{padding:0 28px}   /* Dawn's tabs are plain rectangles:
 .qwarn{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;width:14px;height:14px;border-radius:50%;background:#c0615f;color:#fff;font:700 10px/1 sans-serif;text-decoration:none}
 .qchip.clash{border-color:#e0a04a;box-shadow:0 0 0 1px rgba(224,160,74,.35)}
 .qchip.clash .qwarn{background:#e0a04a;color:#1a1204}
-.qnote{flex:1 1 100%;display:flex;align-items:flex-start;gap:7px;padding:6px 9px;border:1px solid rgba(224,160,74,.55);border-radius:6px;background:rgba(224,160,74,.1);font-size:11.5px;line-height:1.45;color:var(--txt)}
+.qnote{flex:1 1 100%;display:flex;align-items:flex-start;gap:7px;padding:6px 9px;border:1px solid var(--warn-bdr,rgba(224,160,74,.55));border-radius:6px;background:var(--warn-bg,rgba(224,160,74,.1));font-size:11.5px;line-height:1.45;color:var(--warn-txt,var(--txt))}   /* the light themes set their own warning colours, so the text stays readable */
 .qnote .qwarn{margin-top:1px;background:#e0a04a;color:#1a1204}
 .qfixes{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:5px}
-.qfixes em{font-style:normal;font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:var(--mut)}
-.qfix{padding:2px 9px;border:1px solid rgba(224,160,74,.7);border-radius:999px;background:rgba(224,160,74,.14);color:var(--txt);font-size:11px;cursor:pointer}
-.qfix:hover{background:rgba(224,160,74,.3)}
+.qfixes em{font-style:normal;font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:var(--warn-mut,var(--mut))}
+.qfix{padding:2px 9px;border:1px solid var(--warn-bdr,rgba(224,160,74,.7));border-radius:999px;background:var(--warn-fix,rgba(224,160,74,.14));color:var(--warn-txt,var(--txt));font-size:11px;cursor:pointer}
+.qfix:hover{background:var(--warn-fix-h,rgba(224,160,74,.3))}
 .qchip.zero{border-color:#c0615f}
-.qchip.zero i{color:#e08a88;font-weight:700}
+.qchip.zero i{color:var(--neg,#e08a88);font-weight:700}
 .qchip button{flex:0 0 auto;width:18px;height:18px;padding:0;border:0;border-radius:50%;background:none;color:var(--mut);font-size:14px;line-height:1;cursor:pointer}
 .qchip button:hover{background:rgba(255,255,255,.12);color:var(--txt)}
+.qstrip .qchip{background:var(--strip-bg,var(--inset));border-color:var(--strip-line,var(--line));color:var(--strip-txt,var(--txt))}   /* the strip sits on the page, so the light themes give it dark chips */
+.qstrip .qchip b{color:var(--strip-gold,var(--gold))}
+.qstrip .qchip i,.qstrip .qchip button{color:var(--strip-mut,var(--mut))}
+.qstrip .qchip.neg{border-color:#c0615f}
+.qstrip .qchip.neg b,.qstrip .qchip.zero i{color:var(--strip-neg,var(--neg,#e08a88))}
+.qstrip .qchip.zero{border-color:#c0615f}
+.qstrip .qchip.clash{border-color:#e0a04a}
+.qstrip .qnote{border-color:rgba(224,160,74,.55);background:rgba(224,160,74,.1);color:#efe6d8}   /* on the page itself the note is the same quiet tint in every theme */
+.qstrip .qfixes em{color:#b3a48e}
+.qstrip .qfix{border-color:rgba(224,160,74,.7);background:rgba(224,160,74,.14);color:#efe6d8}
+.qstrip .qfix:hover{background:rgba(224,160,74,.3)}
 .qclear{margin-left:4px;padding:2px 6px;border:0;background:none;color:var(--page-mut);font-size:11.5px;text-decoration:underline;cursor:pointer}
 .qclear:hover{color:var(--page-ac2)}
 /* compact footers: the more columns, the smaller (and less wordy) the bar, so nothing is ever cut off */
