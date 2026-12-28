@@ -4447,8 +4447,23 @@ html:not(.ff) .seg[data-mode='backup']>button.act .src-cnt{background:rgba(var(-
 .mfav-lbl.is-on>.on{visibility:visible}
 html:not(.ff) .seg>button{padding:0 28px}   /* Dawn's tabs are plain rectangles: equal padding keeps the text centred (the slanted game-style tabs need the lopsided padding) */
 .ss-subdate.fd{font-style:italic}
-.qhint{font-size:10.5px;font-weight:400;letter-spacing:0;line-height:1.55;color:var(--mut)}
-.qhint code{font-family:inherit;padding:0 4px;border-radius:3px;background:var(--inset);border:1px solid var(--inset-bdr);color:var(--gold)}
+/* the ? inside the search box, and the list of everything you can type that it opens */
+.qfield{position:relative}
+.qwrap{position:relative;display:block}
+.fpop .qwrap input[type='search']{width:100%;padding-right:42px}
+.qhelp{position:absolute;right:9px;top:50%;width:24px;height:24px;margin-top:-12px;padding:0;border-radius:50%;font:700 13px/1 inherit;color:var(--mut);background:transparent;border:1px solid var(--inset-bdr);cursor:pointer;transition:color .25s var(--ease),border-color .25s var(--ease),background .25s var(--ease)}
+.qhelp:hover,.qhelp[aria-expanded='true']{color:var(--gold);border-color:var(--gold);background:rgba(var(--ac),.14)}
+.qhelp:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+.qpanel{position:absolute;left:0;right:0;top:calc(100% + 2px);z-index:7;max-height:min(520px,70vh);overflow:auto;padding:12px 14px;border-radius:4px;background:var(--win-solid);border:1px solid var(--inset-bdr);box-shadow:0 12px 28px rgba(0,0,0,.45);font-size:12px;font-weight:400;letter-spacing:0;line-height:1.5;color:var(--txt);transition:opacity .22s var(--ease),transform .22s var(--ease),visibility 0s}
+.qpanel.hid{display:block!important;opacity:0;visibility:hidden;pointer-events:none;transform:translateY(-8px);transition:opacity .22s var(--ease),transform .22s var(--ease),visibility 0s .22s}
+.qpanel p{margin:0 0 8px;color:var(--mut)}
+.qpanel h4{margin:14px 0 4px;font-size:12px;font-weight:700;letter-spacing:0;color:var(--txt-hi,var(--txt))}
+.qrow{display:grid;grid-template-columns:200px 1fr;gap:3px 14px;padding:5px 0;border-top:1px solid var(--bdr)}
+.qrow:first-of-type{border-top:none}
+.qrow span{color:var(--mut)}
+.qrow span code{color:var(--gold)}
+.qpanel code{font-family:inherit;padding:0 4px;margin:0 3px 3px 0;border-radius:3px;background:var(--inset);border:1px solid var(--inset-bdr);color:var(--gold);white-space:nowrap}
+@media(max-width:520px){.qrow{grid-template-columns:1fr}}
 .qchips{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
 .qchips:empty{display:none}
 .qstrip{margin:-4px 2px 12px}
@@ -6061,6 +6076,7 @@ function toggleFilterPop(e){
 function closeFilterPop(){
   closeDatePickers();
   sortDrop.close();
+  setSearchHelp(false);
   if(!$('fpop').classList.contains('hid')){
     $('fpop').classList.add('hid');
     $('ifilter').classList.remove('act');
@@ -6107,6 +6123,16 @@ function makeDropdown(select){
   return {sync:sync,close:()=>setOpen(false)};
 }
 const sortDrop=makeDropdown($('fsort'));
+/* the ? button next to the search box opens a list of everything that can be typed */
+function setSearchHelp(open){
+  $('qpanel').classList.toggle('hid',!open);
+  $('qhelp').setAttribute('aria-expanded',open?'true':'false');
+}
+$('qhelp').addEventListener('click',()=>setSearchHelp($('qpanel').classList.contains('hid')));
+$('qpanel').parentNode.addEventListener('keydown',e=>{
+  if(e.key==='Escape'&&!$('qpanel').classList.contains('hid')){e.stopPropagation();setSearchHelp(false);$('qhelp').focus();}
+});
+document.addEventListener('pointerdown',e=>{if(!e.target.closest('.qfield'))setSearchHelp(false);});
 $('fsort').addEventListener('change',()=>{if($('fsort').value==='rnd')rndOrder=null;savePrefs();applyFilters();});
 ['gmonth','gpatch'].forEach(id=>$(id).addEventListener('change',()=>{savePrefs();applyFilters();}));
 if(!HAS_PATCHES)$('gpatch-row').classList.add('hid');          // no patch labels, nothing to group by
@@ -6958,8 +6984,40 @@ __CSS__</style></head>
     </div>
     <div id='fpop' class='fpop hid' onclick='filterPopClick(event)'>
       <div class='fgrid'>
-        <label class='full'>Search <input id='fq' type='search' placeholder='Patch, expansion, month, year or file name' autocomplete='off' spellcheck='false'>
-          <span class='qhint'>Separate filters with commas &ndash; all of them must match. Use <code>or</code> for either, and <code>-</code> to leave something out.</span></label>
+        <div class='full qfield'>
+          <label>Search <span class='qwrap'><input id='fq' type='search' placeholder='Patch, expansion, month, year or file name' autocomplete='off' spellcheck='false'>
+            <button type='button' id='qhelp' class='qhelp' aria-label='What can I search for?' aria-expanded='false' aria-controls='qpanel' title='What can I search for?'>?</button></span></label>
+          <div id='qpanel' class='qpanel hid' role='region' aria-label='What you can search for'>
+            <p>Each filter you type becomes a chip under the box. Capitals and accents don't matter.</p>
+            <h4>Combining</h4>
+            <div class='qrow'><div><code>endwalker, december</code></div><span>Screenshots that match both.</span></div>
+            <div class='qrow'><div><code>heavensward or stormblood</code> <code>heavensward | stormblood</code></div><span>Screenshots that match either one.</span></div>
+            <div class='qrow'><div><code>dt, -june</code> <code>dt, !june</code> <code>dt, not june</code></div><span>Screenshots that match the first but not the second.</span></div>
+            <div class='qrow'><div><code>december 2024</code></div><span>Screenshots that match every word in the filter.</span></div>
+            <h4>Patches</h4>
+            <div class='qrow'><div><code>7.58</code> <code>2.0b</code></div><span>One patch.</span></div>
+            <div class='qrow'><div><code>7.5x</code></div><span>Every patch in that series.</span></div>
+            <div class='qrow'><div><code>7.x</code> <code>7.</code></div><span>The whole expansion with that number.</span></div>
+            <div class='qrow'><div><code>endwalker</code> <code>end</code></div><span>An expansion, by its name or the first three or more letters.</span></div>
+            <div class='qrow'><div><code>ARR</code> <code>HW</code> <code>SB</code> <code>StB</code> <code>ShB</code> <code>EW</code> <code>DT</code> <code>EC</code></div><span>Short names for the expansions.</span></div>
+            <div class='qrow'><div><code>trail to the heavens</code></div><span>A patch, by its name or part of it.</span></div>
+            <h4>Dates and times</h4>
+            <div class='qrow'><div><code>december</code> <code>dec</code></div><span>A month, by its name or the first three letters.</span></div>
+            <div class='qrow'><div><code>2024</code></div><span>A year.</span></div>
+            <div class='qrow'><div><code>sunday</code> <code>sun</code></div><span>A weekday, by its name or the first three letters.</span></div>
+            <div class='qrow'><div><code>20</code></div><span>The day of the month, from 1 to 31.</span></div>
+            <div class='qrow'><div><code>10:30</code></div><span>A time of day.</span></div>
+            <h4>Ranges</h4>
+            <div class='qrow'><div><code>6.0 to 6.5</code> <code>6.0-6.5</code></div><span>Every patch from one to the other, both included.</span></div>
+            <div class='qrow'><div><code>2019 to 2021</code> <code>2019-2021</code></div><span>Every year from one to the other, both included.</span></div>
+            <div class='qrow'><div><code>EW to DT</code></div><span>Every expansion from one to the other, both included.</span></div>
+            <div class='qrow'><div><code>after 6.3</code> <code>before 2020</code></div><span>Everything later or earlier than that patch or year, not including it.</span></div>
+            <div class='qrow'><div><code>since 6.3</code> <code>until 2020</code></div><span>The same, including that patch or year.</span></div>
+            <h4>File names</h4>
+            <div class='qrow'><div>anything else</div><span>Part of a file name.</span></div>
+            <p style='margin:12px 0 0'>If two filters can never match together, you get a warning and a one-click fix.</p>
+          </div>
+        </div>
         <div id='qchips' class='qchips full'></div>
         __DP_FROM__ __DP_TO__
         <label>Sort by timestamp <select id='fsort'><option value='new' selected>Newest first</option><option value='old'>Oldest first</option><option value='rnd'>Random</option></select></label>
