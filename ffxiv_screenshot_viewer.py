@@ -1518,6 +1518,7 @@ THEMES = {
         "win_edge": "inset 0 0 16px rgba(255,255,255,.55),inset 0 0 0 1px rgba(80,80,84,.7)",
         "win_shadow": "0 0 0 1px #3a3b3d,0 14px 34px rgba(0,0,0,.5)", "r_win": "2px",
         "line": "rgba(80,70,70,.4)", "bdr": "rgba(70,60,60,.28)", "bdr_hi": "rgba(166,90,28,.8)", "frame": "#e2e4e6",
+        "sw_bdr": "#8a8c90",
         "panel": "rgba(255,255,255,.35)", "panel_bdr": "rgba(80,70,70,.25)",
         "inset": "#e6e8ea", "inset_bdr": "#9a9ca0", "inset_sh": "inset 0 1px 3px rgba(60,60,64,.3)",
         "code_bg": "rgba(60,50,50,.12)", "code_txt": "#5a392f",
@@ -1633,6 +1634,7 @@ THEMES = {
         "win_edge": "inset 0 0 18px rgba(255,255,255,.4),inset 0 0 0 1px rgba(120,50,100,.55)",
         "win_shadow": "0 0 0 1px #4a2040,0 14px 34px rgba(0,0,0,.5)", "r_win": "2px",
         "line": "rgba(150,60,120,.45)", "bdr": "rgba(120,50,100,.3)", "bdr_hi": "rgba(176,42,138,.8)", "frame": "#f8d4f2",
+        "sw_bdr": "#b8559f",
         "panel": "rgba(255,255,255,.3)", "panel_bdr": "rgba(120,50,100,.25)",
         "inset": "#f8dcf2", "inset_bdr": "#c78cb8", "inset_sh": "inset 0 1px 3px rgba(110,40,90,.25)",
         "code_bg": "rgba(120,50,100,.12)", "code_txt": "#5c2f40",
@@ -4321,7 +4323,7 @@ html:not(.ff) .seg[data-mode='backup']>button.act .src-cnt{background:rgba(var(-
 .tgl-row small{display:block;margin-top:2px;font-size:11px;font-weight:400;color:var(--mut)}
 .switch{position:relative;width:40px;height:20px;flex:0 0 auto}
 .fpop .switch input{position:absolute;inset:0;width:100%;height:100%;margin:0;padding:0;border:none;background:transparent;opacity:0;cursor:pointer;z-index:2}
-.switch i{position:absolute;inset:0;border-radius:3px;background:var(--inset);border:1px solid var(--frame);transition:all .3s var(--ease)}
+.switch i{position:absolute;inset:0;border-radius:3px;background:var(--inset);border:1px solid var(--sw-bdr,var(--frame));transition:all .3s var(--ease)}
 .switch i::after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:2px;background:var(--mut);transition:transform .3s var(--ease),background .3s var(--ease),box-shadow .3s var(--ease)}
 .switch input:checked+i{background:rgba(var(--ac),.14);border-color:var(--gold)}
 .switch input:checked+i::after{transform:translateX(20px);background:var(--gold);box-shadow:0 0 8px rgba(var(--ac),.7)}
