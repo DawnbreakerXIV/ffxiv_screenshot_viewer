@@ -1393,7 +1393,7 @@ THEMES = {
         "page_txt": "#efe6d8", "page_mut": "#b3a48e", "page_soft": "#dccfb8", "page_faint": "#8a7c68",
         "page_line": "rgba(240,200,140,.2)",
         "page_ac": "#f0b45a", "page_ac2": "#ffd994", "page_ac3": "#b8843c", "page_ac_rgb": "240,180,90",
-        "txt": "#4d3322", "txt_hi": "#2a1608", "mut": "#7d634c", "faint": "#9a8068", "sel_txt": "#2a1608",
+        "txt": "#4d3322", "txt_hi": "#2a1608", "mut": "#7d634c", "faint": "#9a8068", "sel_txt": "#ffffff", "sel_bg": "rgba(var(--ac),.9)",
         "gold": "#a05a12", "gold_2": "#6e3a06", "gold_3": "#c88a42", "ac": "170,100,30", "on_ac": "#fff8ea",
         "ae": "47,111,168", "aether": "#2f6fa8",
         "fav": "#d0112b", "fav_rgb": "208,17,43", "err": "#b3203c", "ok": "#1e7a46",
@@ -1507,7 +1507,7 @@ THEMES = {
         "page_txt": "#ecedee", "page_mut": "#a8abae", "page_soft": "#d0d2d4", "page_faint": "#7a7d80",
         "page_line": "rgba(220,224,228,.2)",
         "page_ac": "#e6e8ec", "page_ac2": "#ffffff", "page_ac3": "#9c9fa4", "page_ac_rgb": "230,232,236",
-        "txt": "#5a392f", "txt_hi": "#3a2018", "mut": "#7c6a62", "faint": "#948480", "sel_txt": "#2a1208",
+        "txt": "#5a392f", "txt_hi": "#3a2018", "mut": "#7c6a62", "faint": "#948480", "sel_txt": "#ffffff", "sel_bg": "rgba(var(--ac),.9)",
         "gold": "#a65a1c", "gold_2": "#74360a", "gold_3": "#c88040", "ac": "170,98,36", "on_ac": "#ffffff",
         "ae": "47,111,168", "aether": "#2f6fa8",
         "fav": "#c4102c", "fav_rgb": "196,16,44", "err": "#b3203c", "ok": "#1e7a46",
@@ -1622,7 +1622,7 @@ THEMES = {
         "page_txt": "#f6e6f2", "page_mut": "#c8a0bc", "page_soft": "#e6c8dc", "page_faint": "#9a6e88",
         "page_line": "rgba(255,160,230,.22)",
         "page_ac": "#ff9ae0", "page_ac2": "#ffd0f2", "page_ac3": "#d060b0", "page_ac_rgb": "255,154,224",
-        "txt": "#5c2f40", "txt_hi": "#3a1424", "mut": "#86566a", "faint": "#a07688", "sel_txt": "#3a1424",
+        "txt": "#5c2f40", "txt_hi": "#3a1424", "mut": "#86566a", "faint": "#a07688", "sel_txt": "#ffffff", "sel_bg": "rgba(var(--ac),.9)",
         "gold": "#b02a8a", "gold_2": "#7e1a62", "gold_3": "#d060b0", "ac": "176,42,138", "on_ac": "#ffffff",
         "ae": "122,58,176", "aether": "#7a3ab0",
         "fav": "#b8062a", "fav_rgb": "184,6,42", "err": "#b3203c", "ok": "#1e7a46",
@@ -4054,7 +4054,7 @@ CSS_BASE = r"""
 html{scroll-behavior:smooth;scrollbar-width:none}
 html.dragging{scroll-behavior:auto}
 html::-webkit-scrollbar,body::-webkit-scrollbar{display:none}
-::selection{background:rgba(var(--ac),.34);color:var(--sel-txt)}
+::selection{background:var(--sel-bg,rgba(var(--ac),.34));color:var(--sel-txt)}   /* the light themes use a deeper fill so the light text stays readable */
 button,input,select{font-family:inherit}
 button{-webkit-tap-highlight-color:transparent}
 :focus-visible{outline:2px solid var(--gold);outline-offset:2px;border-radius:4px}
